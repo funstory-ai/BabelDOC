@@ -7,7 +7,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-import pyarrow
+try:
+    import pyarrow
+except ImportError:
+    pass
+
 from babeldoc import __version__ as babeldoc_version
 from babeldoc.format.pdf.translation_config import TranslateResult
 from babeldoc.format.pdf.translation_config import TranslationConfig
@@ -239,6 +243,13 @@ def build_translation_config(
         ),
         metadata_extra_data=_optional_str(metadata, "metadata_extra_data"),
         term_pool_max_workers=_required_int(runtime_limits, "term_pool_max_workers"),
+        ocr_mode=_optional_str(translation, "ocr_mode"),
+        remove_occluded_text=_optional_bool(
+            translation, "remove_occluded_text", default=True
+        ),
+        adaptive_ocr_mask=_optional_bool(
+            translation, "adaptive_ocr_mask", default=True
+        ),
     )
     mark("translation_config", started_at)
 
@@ -456,6 +467,15 @@ def _optional_str(root: dict[str, Any], key: str) -> str | None:
 
 def _required_bool(root: dict[str, Any], key: str) -> bool:
     value = root.get(key)
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"{key} must be a boolean")
+
+
+def _optional_bool(root: dict[str, Any], key: str, *, default: bool) -> bool:
+    value = root.get(key)
+    if value is None:
+        return default
     if isinstance(value, bool):
         return value
     raise ValueError(f"{key} must be a boolean")

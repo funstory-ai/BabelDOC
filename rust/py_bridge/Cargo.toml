@@ -1,0 +1,27 @@
+[package]
+name = "babeldoc-py-bridge"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["stage-capture"]
+memory-profile = ["babeldoc-parser-core/memory-profile"]
+stage-capture = ["dep:zstd"]
+
+[lib]
+name = "_rust_il"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+babeldoc-ir = { path = "../ir" }
+babeldoc-pipeline-stages = { path = "../pipeline_stages" }
+babeldoc-writer-core = { path = "../writer_core" }
+babeldoc-parser-core = { path = "../parser_core" }
+pyo3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+sha2 = "=0.11.0"
+tokio = { version = "=1.53.2", default-features = false, features = ["rt-multi-thread", "sync"] }
+async-trait = "=0.1.92"
+zstd = { version = "=0.13.3", optional = true }

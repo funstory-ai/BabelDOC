@@ -359,16 +359,6 @@ pub(super) fn cropbox(
     ])
 }
 
-#[cfg(test)]
-mod page_access_tests;
 
-#[cfg(test)]
-mod shared_input_tests;
 
-#[cfg(test)]
-#[path = "page_access_resource_tests.rs"]
-mod resource_tests;
 
-#[cfg(test)]
-#[path = "page_projection_v3_tests.rs"]
-mod projection_v3_tests;

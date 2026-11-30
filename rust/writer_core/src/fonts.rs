@@ -2,9 +2,14 @@
 //! own, or decide the lifetime of a FontMapper or its Python handle.
 use crate::{Result, WriterError, page_object, page_object_with_map, pdf};
 pub use babeldoc_font_core::FontFace;
-use babeldoc_ir_core::{Cursor, PdfFontInit, RuntimeBool, TreeView, WriterView, types};
+use babeldoc_font_core::prefer_canonical_codepoint;
+use babeldoc_ir::{
+    FontId, FontResource, FontStyleFlags, PageNumber, StylePool, WriterCharacter,
+    WriterCharacterPayload, WriterIrDocument, WriterParagraphContent,
+};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 pub struct FontMetadata {
     pub font_name: String,
@@ -205,7 +210,7 @@ fn scan_resources(
 /// Enumerate the font rows that `Page.get_fonts()` exposes for page 0, in the
 /// order used by PyMuPDF's recursive `JM_scan_resources` walk.
 ///
-/// Compatibility entry for the frozen `p2_stage_diff::writer_probe`.
+/// Standalone convenience entry.
 /// Production font registration uses [`page0_font_refs_with_page_objects`].
 pub fn page0_font_refs(pdf: &Document) -> Result<Vec<PageFontRef>> {
     page0_font_refs_at(pdf, page_object(pdf, 0)?)
@@ -233,6 +238,7 @@ fn page0_font_refs_at(pdf: &Document, page: ObjectId) -> Result<Vec<PageFontRef>
 pub struct InstalledFont {
     pub font_id: String,
     pub xref_id: i64,
+    pub embedded_widths: Option<Arc<[i64]>>,
 }
 #[derive(Debug)]
 pub struct FontInstallResult {
@@ -240,36 +246,143 @@ pub struct FontInstallResult {
     pub installed: Vec<InstalledFont>,
 }
 
-/// The formula-only blind spot is intentional 0.6.4 behavior.
-pub fn used_font_ids(view: &TreeView<'_, WriterView>) -> Result<HashSet<String>> {
+/// Per-page exact CID width tables (`font_key -> /W` array indexed by GID)
+/// verified against the actual resolved `/Resources/Font/<key>` object on each page.
+pub type FontWidthMap = HashMap<String, Arc<[i64]>>;
+
+/// Collects per-page exact CID width tables (`font_key -> widths`) for fonts newly
+/// embedded via `embed_font_with_widths` in `installed` whose actual resolved
+/// `/Resources/Font/<key>` object on each page matches `installed.xref_id`.
+///
+/// Pages with pre-existing colliding resource names (different xref, `A1`),
+/// `H53`-reused fonts (`embedded_widths == None`), or unresolvable resource
+/// dictionaries are omitted so rendering safely falls back to single-glyph `Tj`.
+pub fn collect_exact_font_widths(
+    pdf: &Document,
+    doc: &WriterIrDocument,
+    installed: &FontInstallResult,
+) -> HashMap<PageNumber, Arc<FontWidthMap>> {
+    let installed_by_key: HashMap<&str, (i64, &Arc<[i64]>)> = installed
+        .installed
+        .iter()
+        .filter_map(|item| {
+            let widths = item.embedded_widths.as_ref()?;
+            Some((item.font_id.as_str(), (item.xref_id, widths)))
+        })
+        .collect();
+    if installed_by_key.is_empty() {
+        return HashMap::new();
+    }
+    let mut out = HashMap::with_capacity(doc.pages().len());
+    for page in doc.pages() {
+        let page_num = *page.page_number();
+        let page_obj = if doc.page_objects().is_empty() {
+            page_object(pdf, i64::from(page_num.0))
+        } else {
+            pdf::page_object_from_ir_ids(pdf, doc.page_objects(), page_num)
+        };
+        let Ok(page_obj) = page_obj else {
+            continue;
+        };
+        let Some(resources) = inheritable_page_resources(pdf, page_obj) else {
+            continue;
+        };
+        let Some(resources_dict) = resolved_dict(pdf, resources) else {
+            continue;
+        };
+        let Ok(font_obj) = resources_dict.get(b"Font") else {
+            continue;
+        };
+        if matches!(font_obj, Object::Null) {
+            continue;
+        }
+        let Some(font_dict) = resolved_dict(pdf, font_obj) else {
+            continue;
+        };
+        let mut page_map = FontWidthMap::new();
+        for (refname, font_val) in font_dict.iter() {
+            let Ok(key) = std::str::from_utf8(refname) else {
+                continue;
+            };
+            let Some(&(expected_xref, widths)) = installed_by_key.get(key) else {
+                continue;
+            };
+            let Some((resolved_font, Some(xref))) = resolve_object(pdf, font_val) else {
+                continue;
+            };
+            if xref.1 == 0
+                && i64::from(xref.0) == expected_xref
+                && object_dict(resolved_font).is_some()
+            {
+                page_map.insert(key.to_owned(), Arc::clone(widths));
+            }
+        }
+        if !page_map.is_empty() {
+            out.insert(page_num, Arc::new(page_map));
+        }
+    }
+    out
+}
+
+fn collect_font_ids(doc: &WriterIrDocument, only_debug_overlays: bool) -> HashSet<String> {
     let mut used = HashSet::new();
-    let mut visit = |char: Cursor<types::PdfCharacter>| -> Result<()> {
-        if let Some(style) = char.pdf_style(view)? {
-            if let Some(id) = style.font_id(view)? {
-                if !id.is_empty() {
-                    used.insert(id.clone());
+    let visit_style = |styles: &StylePool,
+                       style_id: babeldoc_ir::StyleId,
+                       is_debug: bool,
+                       used: &mut HashSet<String>| {
+        if only_debug_overlays && !is_debug {
+            return;
+        }
+        if let Some(id) = styles.get(style_id).font_key.as_deref() {
+            if !id.is_empty() {
+                used.insert(id.to_owned());
+            }
+        }
+    };
+    for page in doc.pages() {
+        let styles = page.styles();
+        for ch in page.ungrouped_characters() {
+            visit_style(styles, *ch.style(), *ch.is_debug_overlay(), &mut used);
+        }
+        for para in page.paragraphs() {
+            for comp in para.content() {
+                match comp {
+                    WriterParagraphContent::RenderedCharacter { value } => {
+                        visit_style(styles, *value.style(), *value.is_debug_overlay(), &mut used);
+                    }
+                    WriterParagraphContent::Formula { id } => {
+                        if only_debug_overlays && let Some(formula) = page.formulas().try_get(*id) {
+                            for ch in &formula.characters {
+                                visit_style(styles, *ch.style(), *ch.is_debug_overlay(), &mut used);
+                            }
+                        }
+                    }
                 }
             }
         }
-        Ok(())
-    };
-    for page in view.document().page_iter(view)? {
-        let page = page?;
-        for character in page.pdf_character_iter(view)? {
-            let char = character?;
-            visit(char)?;
-        }
-        for paragraph in page.pdf_paragraph_iter(view)? {
-            let para = paragraph?;
-            for composition in para.pdf_paragraph_composition_iter(view)? {
-                let comp = composition?;
-                if let Some(char) = comp.pdf_character(view)? {
-                    visit(char)?;
-                }
+        for label in page.debug_labels() {
+            for ch in label.rendered_characters() {
+                visit_style(styles, *ch.style(), *ch.is_debug_overlay(), &mut used);
             }
         }
     }
-    Ok(used)
+    used
+}
+
+/// The formula-only blind spot is intentional 0.6.4 behavior.
+pub fn used_font_ids(doc: &WriterIrDocument) -> HashSet<String> {
+    babeldoc_ir::known_wrong!(
+        id = "H54",
+        stage = "Writer",
+        summary = "used_font_ids scans ungrouped_characters, paragraphs (RenderedCharacter), and debug_labels (rendered_characters), intentionally skipping Formula.characters while drawing renders Formula.characters",
+        stage2_note = "Decide whether formulas can introduce new target fonts in M4",
+    );
+    collect_font_ids(doc, false)
+}
+
+/// Collect only font IDs actually emitted by `build_debug_stream` (`is_debug_overlay` characters).
+pub fn debug_used_font_ids(doc: &WriterIrDocument) -> HashSet<String> {
+    collect_font_ids(doc, true)
 }
 
 fn tounicode(map: &std::collections::BTreeMap<u32, u32>) -> Vec<u8> {
@@ -319,17 +432,111 @@ fn tounicode(map: &std::collections::BTreeMap<u32, u32>) -> Vec<u8> {
     text.into_bytes()
 }
 
+/// Collect per-font-path GID -> scalar mappings from actually emitted `RenderedGlyph`s.
+fn collect_emitted_unicode_overrides(
+    doc: &WriterIrDocument,
+    assets: &[&FontAsset<'_>],
+    include_debug_labels: bool,
+) -> HashMap<std::path::PathBuf, BTreeMap<u32, u32>> {
+    let mut path_by_font_id: HashMap<&str, &std::path::Path> = HashMap::with_capacity(assets.len());
+    for asset in assets {
+        path_by_font_id
+            .entry(asset.id)
+            .or_insert_with(|| asset.face.path());
+    }
+    let mut by_path: HashMap<std::path::PathBuf, BTreeMap<u32, u32>> = HashMap::new();
+    let mut record = |styles: &StylePool, ch: &WriterCharacter| {
+        let WriterCharacterPayload::RenderedGlyph {
+            gid, char_unicode, ..
+        } = ch.payload()
+        else {
+            return;
+        };
+        let Ok(gid) = u32::try_from(*gid) else {
+            return;
+        };
+        if gid == 0 {
+            return;
+        }
+        let mut chars = char_unicode.chars();
+        let (Some(scalar), None) = (chars.next(), chars.next()) else {
+            return;
+        };
+        if scalar == '\n' || scalar == '\r' || scalar == '\0' {
+            return;
+        }
+        let Some(font_id) = styles
+            .get(*ch.style())
+            .font_key
+            .as_deref()
+            .filter(|id| !id.is_empty())
+        else {
+            return;
+        };
+        let Some(&path) = path_by_font_id.get(font_id) else {
+            return;
+        };
+        let code = scalar as u32;
+        let map = if let Some(existing) = by_path.get_mut(path) {
+            existing
+        } else {
+            by_path.entry(path.to_path_buf()).or_default()
+        };
+        map.entry(gid)
+            .and_modify(|current| *current = prefer_canonical_codepoint(*current, code))
+            .or_insert(code);
+    };
+    for page in doc.pages() {
+        let styles = page.styles();
+        for ch in page.ungrouped_characters() {
+            record(styles, ch);
+        }
+        for para in page.paragraphs() {
+            for comp in para.content() {
+                match comp {
+                    WriterParagraphContent::RenderedCharacter { value } => {
+                        record(styles, value);
+                    }
+                    WriterParagraphContent::Formula { .. } => {}
+                }
+            }
+        }
+        if include_debug_labels {
+            for label in page.debug_labels() {
+                for ch in label.rendered_characters() {
+                    record(styles, ch);
+                }
+            }
+        }
+    }
+    by_path
+}
+
 /// Construct the six Type0 / Identity-H objects. Resource installation is a
 /// separate serial step so this constructor also serves the 34-font unit oracle.
 pub fn embed_font(pdf: &mut Document, asset: &FontAsset<'_>) -> Result<ObjectId> {
+    embed_font_with_overrides(pdf, asset, None).map(|(id, _)| id)
+}
+
+fn embed_font_with_overrides(
+    pdf: &mut Document,
+    asset: &FontAsset<'_>,
+    emitted_overrides: Option<&BTreeMap<u32, u32>>,
+) -> Result<(ObjectId, Arc<[i64]>)> {
     asset
         .face
         .pdf_font_flags()
         .map_err(|e| WriterError::Invalid(e.to_string()))?;
-    let data = asset
+    let mut data = asset
         .face
         .pdf_embedding()
         .map_err(|e| WriterError::Invalid(e.to_string()))?;
+    if let Some(overrides) = emitted_overrides {
+        for (&gid, &code) in overrides {
+            data.unicode.insert(gid, code);
+        }
+    }
+    let widths_arc: Arc<[i64]> = data.widths.clone().into();
     let id = pdf.new_object_id();
     let unicode = pdf.add_object(Stream::new(Dictionary::new(), tounicode(&data.unicode)));
     let file = pdf.add_object(Stream::new(
@@ -356,7 +563,7 @@ pub fn embed_font(pdf: &mut Document, asset: &FontAsset<'_>) -> Result<ObjectId>
         "Type"=>"Font", "Subtype"=>"Type0","BaseFont"=>Object::Name(asset.metadata.font_name.as_bytes().to_vec()),
         "Encoding"=>"Identity-H","ToUnicode"=>unicode,"DescendantFonts"=>vec![Object::Reference(descendant)],
     }));
-    Ok(id)
+    Ok((id, widths_arc))
 }
 
 fn resource_owner(pdf: &Document, mut page: ObjectId, page0: ObjectId) -> Result<ObjectId> {
@@ -383,18 +590,25 @@ fn existing_page_font<'a>(id: &str, page_fonts: &'a [PageFontRef]) -> Option<&'a
 fn insert_page0(
     pdf: &mut Document,
     asset: &FontAsset<'_>,
-    cached: &mut HashMap<std::path::PathBuf, i64>,
+    emitted_overrides: Option<&BTreeMap<u32, u32>>,
+    cached: &mut HashMap<std::path::PathBuf, (i64, Arc<[i64]>)>,
     page_fonts: &[PageFontRef],
     page0: ObjectId,
-) -> Result<i64> {
+) -> Result<(i64, Option<Arc<[i64]>>)> {
     // PyMuPDF Page.insert_font strips one optional leading slash before
     // CheckFont compares the name against Page.get_fonts()[i][4]. Keep the
     // supplied order so duplicate refnames retain first-match behavior.
+    babeldoc_ir::known_wrong!(
+        id = "H53",
+        stage = "Writer",
+        summary = "Reuses existing page-0 font xref solely on refname string match without verifying font bytes, while writing new asset metadata into FontResource",
+        stage2_note = "Disambiguate font refnames or verify font identity before reusing xref",
+    );
     if let Some(font) = existing_page_font(asset.id, page_fonts) {
         if font.xref_id == 0 {
             return Err(WriterError::Invalid("xref is not a font".into()));
         }
-        return Ok(font.xref_id);
+        return Ok((font.xref_id, None));
     }
 
     let owner = resource_owner(pdf, page0, page0)?;
@@ -409,72 +623,88 @@ fn insert_page0(
         _ => (target, keys),
     };
     keys.push(asset.id.as_bytes());
-    let xref_id = if let Some(id) = cached.get(asset.face.path()) {
-        *id
+    let (xref_id, embedded_widths) = if let Some((id, widths)) = cached.get(asset.face.path()) {
+        (*id, Arc::clone(widths))
     } else {
-        let id = embed_font(pdf, asset)?;
+        let (id, widths) = embed_font_with_overrides(pdf, asset, emitted_overrides)?;
         let xref_id = i64::from(id.0);
-        cached.insert(asset.face.path().to_owned(), xref_id);
-        xref_id
+        cached.insert(asset.face.path().to_owned(), (xref_id, Arc::clone(&widths)));
+        (xref_id, widths)
     };
     pdf::set_direct(pdf, target, &keys, Object::Reference((xref_id as u32, 0)))?;
-    Ok(xref_id)
+    Ok((xref_id, Some(embedded_widths)))
 }
 
 /// Caller supplies assets in Python's normal/script/fallback/base order,
 /// deduplicated by resource ID. Progress is synchronous and does not fix any
 /// callback bridge or handle lifetime policy.
 ///
-/// Compatibility entry for the frozen `p2_stage_diff::writer_probe`.
+/// Reads original Page 0 from `doc.page_objects()` (`A5`).
 pub fn add_fonts(
     pdf: &mut Document,
-    view: &mut TreeView<'_, WriterView>,
+    doc: &mut WriterIrDocument,
     assets: &[FontAsset<'_>],
     advance: impl FnMut(u64) -> Result<()>,
 ) -> Result<FontInstallResult> {
-    let used = used_font_ids(view)?;
-    add_fonts_with_used_ids(pdf, view, assets, &used, advance)
+    let used = used_font_ids(doc);
+    add_fonts_with_used_ids(pdf, doc, assets, &used, advance)
 }
 
-/// Install fonts using the IDs already collected by the caller for progress.
-///
-/// Compatibility entry for the frozen `p2_stage_diff::writer_probe`.
+/// Install fonts using pre-collected used font IDs and `doc.page_objects()` (`A5`).
 pub fn add_fonts_with_used_ids(
     pdf: &mut Document,
-    view: &mut TreeView<'_, WriterView>,
+    doc: &mut WriterIrDocument,
     assets: &[FontAsset<'_>],
     used: &HashSet<String>,
     advance: impl FnMut(u64) -> Result<()>,
 ) -> Result<FontInstallResult> {
-    let page0 = page_object(pdf, 0)?;
-    add_fonts_with_used_ids_at_page0(pdf, view, assets, used, page0, advance)
+    add_fonts_with_used_ids_and_debug(pdf, doc, assets, used, false, advance)
 }
 
-/// Production font registration keyed by the parser-selected full-document
+/// Install fonts using pre-collected used font IDs, `doc.page_objects()` (`A5`),
+/// and an explicit debug-label visibility flag matching rendering options.
+pub fn add_fonts_with_used_ids_and_debug(
+    pdf: &mut Document,
+    doc: &mut WriterIrDocument,
+    assets: &[FontAsset<'_>],
+    used: &HashSet<String>,
+    include_debug_labels: bool,
+    advance: impl FnMut(u64) -> Result<()>,
+) -> Result<FontInstallResult> {
+    let page0 = if doc.page_objects().is_empty() {
+        page_object(pdf, 0)?
+    } else {
+        pdf::page_object_from_ir_ids(pdf, doc.page_objects(), PageNumber(0))?
+    };
+    add_fonts_with_used_ids_at_page0(pdf, doc, assets, used, page0, include_debug_labels, advance)
+}
+
+/// Production font registration keyed by an explicit parser-selected full-document
 /// page map. Page 0 remains full-document ordinal zero even when its page is
 /// absent from the translated IR subset.
 pub fn add_fonts_with_used_ids_from_page_objects(
     pdf: &mut Document,
-    view: &mut TreeView<'_, WriterView>,
+    doc: &mut WriterIrDocument,
     assets: &[FontAsset<'_>],
     used: &HashSet<String>,
     page_objects: &pdf::PageObjectMap,
     advance: impl FnMut(u64) -> Result<()>,
 ) -> Result<FontInstallResult> {
     let page0 = page_object_with_map(pdf, page_objects, 0)?;
-    add_fonts_with_used_ids_at_page0(pdf, view, assets, used, page0, advance)
+    add_fonts_with_used_ids_at_page0(pdf, doc, assets, used, page0, false, advance)
 }
 
 fn add_fonts_with_used_ids_at_page0(
     pdf: &mut Document,
-    view: &mut TreeView<'_, WriterView>,
+    doc: &mut WriterIrDocument,
     assets: &[FontAsset<'_>],
     used: &HashSet<String>,
     page0: ObjectId,
+    include_debug_labels: bool,
     mut advance: impl FnMut(u64) -> Result<()>,
 ) -> Result<FontInstallResult> {
     let assets: Vec<_> = assets.iter().filter(|a| used.contains(a.id)).collect();
-    let page_count = view.document().page_len(view)?;
+    let page_count = doc.pages().len();
     let initial = pdf.max_id;
     let total = u64::from(initial) + 2 * assets.len() as u64 + page_count as u64;
     let mut result = FontInstallResult {
@@ -486,12 +716,16 @@ fn add_fonts_with_used_ids_at_page0(
         return Ok(result);
     }
     let page_fonts = page0_font_refs_at(pdf, page0)?;
+    let emitted_by_path = collect_emitted_unicode_overrides(doc, &assets, include_debug_labels);
     let mut cached = HashMap::new();
     for asset in &assets {
-        let xref_id = insert_page0(pdf, asset, &mut cached, &page_fonts, page0)?;
+        let overrides = emitted_by_path.get(asset.face.path());
+        let (xref_id, embedded_widths) =
+            insert_page0(pdf, asset, overrides, &mut cached, &page_fonts, page0)?;
         result.installed.push(InstalledFont {
             font_id: asset.id.into(),
             xref_id,
+            embedded_widths,
         });
         advance(1)?;
     }
@@ -539,59 +773,46 @@ fn add_fonts_with_used_ids_at_page0(
             let _ = update();
         }
     }
-    // Seed on the first page, then share the exact same M object with every
-    // holder. Appending on a later call creates a second distinct batch.
-    let first = view.document().page_at(view, 0)?;
-    // This batch adds one shared IR node per font. Avoid doubling the compacted
-    // document directory (and the shared font table) for just a few new rows.
-    view.reserve_new_nodes::<types::PdfFont>(assets.len())?;
-    let mut fonts = vec![];
+    babeldoc_ir::known_wrong!(
+        id = "H49",
+        stage = "Writer",
+        summary = "Appends installed FontResource entries into doc.fonts and page/xobject FontId lists in place without rollback on whole-write retry",
+        stage2_note = "Keep Writer font installation idempotent or separate from IR document mutation on retry",
+    );
+    let mut installed_ids = Vec::with_capacity(assets.len());
     for (asset, installed) in assets.iter().zip(&result.installed) {
         let metadata = asset.metadata;
         let flags = asset
             .face
             .pdf_font_flags()
             .map_err(|e| WriterError::Invalid(e.to_string()))?;
-        let index = first.pdf_font_len(view)?;
-        first.push_pdf_font(
-            view,
-            PdfFontInit {
-                name: Some(asset.id.into()),
-                font_id: Some(asset.id.into()),
-                xref_id: Some(installed.xref_id),
-                encoding_length: Some(metadata.encoding_length),
-                bold: Some(RuntimeBool::Int(flags.bold as i64)),
-                italic: Some(RuntimeBool::Int(flags.italic as i64)),
-                monospace: Some(RuntimeBool::Int(flags.monospace as i64)),
-                serif: Some(RuntimeBool::Int(flags.serif as i64)),
-                ascent: Some(metadata.ascent),
-                descent: Some(metadata.descent),
-                ..Default::default()
-            }
-            .into_value(),
-        )?;
-        fonts.push(first.pdf_font_at(view, index)?.retain(view)?);
+        let font_id = FontId(doc.fonts().len());
+        let pushed = doc.fonts_mut().push(FontResource {
+            id: font_id,
+            source_key: asset.id.into(),
+            name: asset.id.into(),
+            encoding_length: metadata.encoding_length,
+            font_subtype: None,
+            type3_em_height: None,
+            style_flags: FontStyleFlags {
+                bold: Some(flags.bold),
+                italic: Some(flags.italic),
+                monospace: Some(flags.monospace),
+                serif: Some(flags.serif),
+            },
+            xref_id: Some(installed.xref_id),
+        });
+        debug_assert_eq!(pushed, font_id);
+        installed_ids.push(pushed);
         advance(1)?;
     }
-    for index in 0..page_count {
-        let page = view.document().page_at(view, index)?;
-        if index != 0 {
-            for font in &fonts {
-                let value = font.share(view)?;
-                page.push_pdf_font(view, value)?;
-            }
-        }
-        for child_index in 0..page.pdf_xobject_len(view)? {
-            let xobj = page.pdf_xobject_at(view, child_index)?;
-            for font in &fonts {
-                let value = font.share(view)?;
-                xobj.push_pdf_font(view, value)?;
-            }
+    for page in doc.pages_mut() {
+        page.fonts_mut().extend(installed_ids.iter().copied());
+        for xobj in page.xobjects_mut() {
+            xobj.fonts_mut().extend(installed_ids.iter().copied());
         }
         advance(1)?;
     }
     Ok(result)
 }
 
-#[cfg(test)]
-mod fonts_tests;

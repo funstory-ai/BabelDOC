@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import Future
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
-
-from babeldoc.utils.priority_thread_pool_executor import PriorityThreadPoolExecutor
 
 
 class PriorityServiceDispatcher:
-    """Priority queue adapter matching the Rust callback dispatch contract."""
+    """Thread-pool callback dispatcher; priority admission is handled by Rust PriorityGate."""
 
     def __init__(self, service: Any, workers: int):
         self.service = service
         self.record_requests = False
-        self.pool = PriorityThreadPoolExecutor(max_workers=max(1, workers))
+        self.pool = ThreadPoolExecutor(max_workers=max(1, workers))
         self.cancel_flag = None
 
     def submit(self, method, args, kwargs, completion):
@@ -92,6 +91,8 @@ def create_document_run_context(config):
     shared_context = _rust_il.SharedContextCrossSplitPart(
         list(config.shared_context_cross_split_part.user_glossaries)
     )
+    if hasattr(config, "ocr_mode_snapshot"):
+        shared_context.ocr_mode_snapshot = config.ocr_mode_snapshot()
     config.shared_context_cross_split_part = shared_context
     # The caller supplies each part's translator after the parser and before
     # entering Rust. The two pools remain independent for LLM-only dispatch.

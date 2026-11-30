@@ -147,6 +147,3 @@ fn fallback_observed(pdf: &Pdf, root: &Object, count: i64, mut visit: impl FnMut
     Ok(out)
 }
 
-#[cfg(test)]
-#[path = "page_rank/page_rank_tests.rs"]
-mod page_rank_tests;

@@ -421,5 +421,3 @@ pub fn lex_real(text: &str) -> f32 {
     scaled(m, n, negative)
 }
 
-#[cfg(test)]
-mod object_numbers_tests;

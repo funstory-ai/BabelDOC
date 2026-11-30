@@ -30,8 +30,8 @@ class PageCountStrategy(BaseSplitStrategy):
     def determine_split_points(self, config) -> list[SplitPoint]:
         from pymupdf import Document
 
-        doc = Document(str(config.input_file))
-        total_pages = doc.page_count
+        with Document(str(config.input_file)) as doc:
+            total_pages = doc.page_count
 
         split_points = []
         current_page = 0

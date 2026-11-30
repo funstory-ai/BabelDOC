@@ -149,6 +149,7 @@ pub(super) fn mapping_pair(
 
 /// Packed [lo, hi] inclusive endpoints, in first-declaration encounter order.
 /// Empty and nonempty-but-outside-bbox-domain remain distinct.
+#[cfg(test)]
 pub(crate) fn projection_codes(
     packed: &[u32],
     bbox_count: usize,

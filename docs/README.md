@@ -3,6 +3,6 @@ BabelDOC Spec
 
 ## BabelDOC Document Intermediate Language
 
-[il_version_1.rnc](https://github.com/funstory-ai/BabelDOC/blob/main/babeldoc/format/pdf/document_il/il_version_1.rnc): The definition of the intermediate language used between PDF parsing and rendering stages.
+[schema.dsl.rs](https://github.com/funstory-ai/BabelDOC/blob/main/rust/ir/schema.dsl.rs): The definition of the intermediate language used across PDF parsing, midend stages, and rendering.
 
 For other implementation details, please refer to [Implementation Details](ImplementationDetails/README.md).

@@ -32,7 +32,7 @@ jobs:
     container:
       image: quay.io/pypa/manylinux_2_28_x86_64
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -44,17 +44,18 @@ jobs:
           export RUSTUP_HOME="${HOME}/.rustup"
           curl --proto '=https' --tlsv1.2 --fail --silent --show-error https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
-          "${CARGO_HOME}/bin/rustup" toolchain install 1.95.0 --profile minimal
-          "${CARGO_HOME}/bin/rustup" default 1.95.0
+          "${CARGO_HOME}/bin/rustup" toolchain install 1.100.1 --profile minimal
+          "${CARGO_HOME}/bin/rustup" default 1.100.1
           echo "CARGO_HOME=${CARGO_HOME}" >> "$GITHUB_ENV"
           echo "RUSTUP_HOME=${RUSTUP_HOME}" >> "$GITHUB_ENV"
           echo "${CARGO_HOME}/bin" >> "$GITHUB_PATH"
 
-      - name: Setup uv with Python 3.10
-        uses: astral-sh/setup-uv@85856786d1ce8acfbcc2f13a5f3fbd6b938f9f41 # v7.1.2
+      - name: Setup uv with Python 3.11
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          python-version: "3.10"
-          enable-cache: true
+          python-version: "3.11"
+          enable-cache: auto
+          prune-cache: true
           cache-dependency-glob: "pyproject.toml"
           activate-environment: true
 
@@ -96,7 +97,7 @@ jobs:
               raise SystemExit(f"expected one abi3 wheel, found: {[p.name for p in wheels]}")
           PY
 
-      - name: Fresh install and smoke on Python 3.10 and 3.13
+      - name: Fresh install and smoke on Python 3.11 and 3.14
         shell: bash
         run: |
           run_pdf_smoke() {
@@ -116,20 +117,20 @@ jobs:
               return 1
             }
           }
-          export UV_PYTHON=3.10
-          uv venv --clear --python 3.10
+          export UV_PYTHON=3.11
+          uv venv --clear --python 3.11
           uv pip install dist/*.whl
           uv run --no-sync python -I -c "import babeldoc._rust_il"
           uv run --no-sync python -I -c "import babeldoc, pymupdf; print('babeldoc', babeldoc.__version__, 'pymupdf', pymupdf.VersionBind)"
-          run_pdf_smoke 3.10
-          export UV_PYTHON=3.13
-          uv venv --clear --python 3.13
+          run_pdf_smoke 3.11
+          export UV_PYTHON=3.14
+          uv venv --clear --python 3.14
           uv pip install dist/*.whl
           uv run --no-sync python -I -c "import babeldoc._rust_il"
           uv run --no-sync python -I -c "import babeldoc, pymupdf; print('babeldoc', babeldoc.__version__, 'pymupdf', pymupdf.VersionBind)"
-          run_pdf_smoke 3.13
+          run_pdf_smoke 3.14
 
-      - uses: actions/upload-artifact@v7.0.0
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: distribution-wheel-linux-x86_64
           path: dist/*.whl
@@ -141,7 +142,7 @@ jobs:
     container:
       image: quay.io/pypa/manylinux_2_28_aarch64
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -153,17 +154,18 @@ jobs:
           export RUSTUP_HOME="${HOME}/.rustup"
           curl --proto '=https' --tlsv1.2 --fail --silent --show-error https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
-          "${CARGO_HOME}/bin/rustup" toolchain install 1.95.0 --profile minimal
-          "${CARGO_HOME}/bin/rustup" default 1.95.0
+          "${CARGO_HOME}/bin/rustup" toolchain install 1.100.1 --profile minimal
+          "${CARGO_HOME}/bin/rustup" default 1.100.1
           echo "CARGO_HOME=${CARGO_HOME}" >> "$GITHUB_ENV"
           echo "RUSTUP_HOME=${RUSTUP_HOME}" >> "$GITHUB_ENV"
           echo "${CARGO_HOME}/bin" >> "$GITHUB_PATH"
 
-      - name: Setup uv with Python 3.10
-        uses: astral-sh/setup-uv@85856786d1ce8acfbcc2f13a5f3fbd6b938f9f41 # v7.1.2
+      - name: Setup uv with Python 3.11
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          python-version: "3.10"
-          enable-cache: true
+          python-version: "3.11"
+          enable-cache: auto
+          prune-cache: true
           cache-dependency-glob: "pyproject.toml"
           activate-environment: true
 
@@ -205,7 +207,7 @@ jobs:
               raise SystemExit(f"expected one abi3 wheel, found: {[p.name for p in wheels]}")
           PY
 
-      - name: Fresh install and smoke on Python 3.10 and 3.13
+      - name: Fresh install and smoke on Python 3.11 and 3.14
         shell: bash
         run: |
           run_pdf_smoke() {
@@ -225,20 +227,20 @@ jobs:
               return 1
             }
           }
-          export UV_PYTHON=3.10
-          uv venv --clear --python 3.10
+          export UV_PYTHON=3.11
+          uv venv --clear --python 3.11
           uv pip install dist/*.whl
           uv run --no-sync python -I -c "import babeldoc._rust_il"
           uv run --no-sync python -I -c "import babeldoc, pymupdf; print('babeldoc', babeldoc.__version__, 'pymupdf', pymupdf.VersionBind)"
-          run_pdf_smoke 3.10
-          export UV_PYTHON=3.13
-          uv venv --clear --python 3.13
+          run_pdf_smoke 3.11
+          export UV_PYTHON=3.14
+          uv venv --clear --python 3.14
           uv pip install dist/*.whl
           uv run --no-sync python -I -c "import babeldoc._rust_il"
           uv run --no-sync python -I -c "import babeldoc, pymupdf; print('babeldoc', babeldoc.__version__, 'pymupdf', pymupdf.VersionBind)"
-          run_pdf_smoke 3.13
+          run_pdf_smoke 3.14
 
-      - uses: actions/upload-artifact@v7.0.0
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: distribution-wheel-linux-arm64
           path: dist/*.whl
@@ -249,24 +251,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.platform_group == 'windows' && '[{"runner":"windows-latest","artifact_suffix":"windows-x86_64"}]' || '[{"runner":"windows-latest","artifact_suffix":"windows-x86_64"},{"runner":"macos-15-intel","artifact_suffix":"macos-x86_64"},{"runner":"macos-15","artifact_suffix":"macos-arm64"}]') }}
+        include: ${{ fromJSON(inputs.platform_group == 'windows' && '[{"runner":"windows-latest","artifact_suffix":"windows-x86_64","smoke_max_python":"3.14"}]' || '[{"runner":"windows-latest","artifact_suffix":"windows-x86_64","smoke_max_python":"3.14"},{"runner":"macos-15-intel","artifact_suffix":"macos-x86_64","smoke_max_python":"3.13"},{"runner":"macos-15","artifact_suffix":"macos-arm64","smoke_max_python":"3.14"}]') }}
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Select Rust toolchain
         shell: bash
         run: |
-          rustup toolchain install 1.95.0 --profile minimal
-          rustup default 1.95.0
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
 
-      - name: Setup uv with Python 3.10
-        uses: astral-sh/setup-uv@85856786d1ce8acfbcc2f13a5f3fbd6b938f9f41 # v7.1.2
+      - name: Setup uv with Python 3.11
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          python-version: "3.10"
-          enable-cache: true
+          python-version: "3.11"
+          enable-cache: auto
+          prune-cache: true
           cache-dependency-glob: "pyproject.toml"
           activate-environment: true
 
@@ -300,7 +303,7 @@ jobs:
         run: |
           # freetype-sys 0.23 compiles bundled libpng against zlib.h but adds a
           # non-existent include dir; reuse the headers libz-sys builds from.
-          cargo fetch --locked --manifest-path rust/p2_bridge/Cargo.toml
+          cargo fetch --locked --manifest-path rust/py_bridge/Cargo.toml
           cargo_home="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")"
           zlib_dir="$(ls -d "$cargo_home"/registry/src/*/libz-sys-*/src/zlib | head -n 1)"
           test -f "$zlib_dir/zlib.h" && test -f "$zlib_dir/zconf.h"
@@ -320,7 +323,9 @@ jobs:
               raise SystemExit(f"expected one abi3 wheel, found: {[p.name for p in wheels]}")
           PY
 
-      - name: Fresh install and smoke on Python 3.10 and 3.13
+      - name: Fresh install and smoke on Python 3.11 and ${{ matrix.smoke_max_python }}
+        env:
+          SMOKE_MAX_PYTHON: ${{ matrix.smoke_max_python }}
         shell: bash
         run: |
           run_pdf_smoke() {
@@ -340,20 +345,20 @@ jobs:
               return 1
             }
           }
-          export UV_PYTHON=3.10
-          uv venv --clear --python 3.10
+          export UV_PYTHON=3.11
+          uv venv --clear --python 3.11
           uv pip install dist/*.whl
           uv run --no-sync python -I -c "import babeldoc._rust_il"
           uv run --no-sync python -I -c "import babeldoc, pymupdf; print('babeldoc', babeldoc.__version__, 'pymupdf', pymupdf.VersionBind)"
-          run_pdf_smoke 3.10
-          export UV_PYTHON=3.13
-          uv venv --clear --python 3.13
+          run_pdf_smoke 3.11
+          export UV_PYTHON="${SMOKE_MAX_PYTHON}"
+          uv venv --clear --python "${SMOKE_MAX_PYTHON}"
           uv pip install dist/*.whl
           uv run --no-sync python -I -c "import babeldoc._rust_il"
           uv run --no-sync python -I -c "import babeldoc, pymupdf; print('babeldoc', babeldoc.__version__, 'pymupdf', pymupdf.VersionBind)"
-          run_pdf_smoke 3.13
+          run_pdf_smoke "${SMOKE_MAX_PYTHON}"
 
-      - uses: actions/upload-artifact@v7.0.0
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: distribution-wheel-${{ matrix.artifact_suffix }}
           path: dist/*.whl
@@ -363,21 +368,22 @@ jobs:
     if: ${{ inputs.platform_group == 'all' || inputs.platform_group == 'linux' }}
     runs-on: ${{ inputs.linux_x86_64_runner }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Select Rust toolchain
         shell: bash
         run: |
-          rustup toolchain install 1.95.0 --profile minimal
-          rustup default 1.95.0
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
 
-      - name: Setup uv with Python 3.10
-        uses: astral-sh/setup-uv@85856786d1ce8acfbcc2f13a5f3fbd6b938f9f41 # v7.1.2
+      - name: Setup uv with Python 3.11
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          python-version: "3.10"
-          enable-cache: true
+          python-version: "3.11"
+          enable-cache: auto
+          prune-cache: true
           cache-dependency-glob: "pyproject.toml"
           activate-environment: true
 
@@ -408,7 +414,7 @@ jobs:
       - name: Build source distribution
         run: uv build --sdist --out-dir dist
 
-      - uses: actions/upload-artifact@v7.0.0
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: distribution-sdist
           path: dist/*.tar.gz

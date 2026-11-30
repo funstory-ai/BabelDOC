@@ -726,7 +726,7 @@ def draw_clustered_lines_to_image(
 def main(argv: list[str] | None = None):
     logging.basicConfig(level=logging.INFO, handlers=[RichHandler()])
     parser = argparse.ArgumentParser(
-        description="Agent-only debug helper: extract native-parser character boxes and clustered line images."
+        description="Debug helper: extract native-parser character boxes and clustered line images."
     )
     parser.add_argument("pdf", nargs="+", help="PDF path(s) to inspect.")
     parser.add_argument("--pages", help="Optional BabelDOC page range, e.g. 1-3.")

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pymupdf
 
-from babeldoc.format.pdf.document_il.backend.pdf_creater import PDFCreater
+from babeldoc.format.pdf.document_il.backend.pdf_assembler import PdfAssembler
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +21,7 @@ class WriterFileService:
     def __init__(self, config, mediabox_data, original_path):
         self.config = config
         self.mediabox_data = mediabox_data
-        self.creator = PDFCreater.__new__(PDFCreater)
+        self.creator = PdfAssembler.__new__(PdfAssembler)
         self.creator.original_pdf_path = original_path
         self.creator.translation_config = config
         self.documents = []
@@ -73,6 +73,10 @@ class WriterFileService:
         self.dual.save(path, expand=True, pretty=True)
 
     def _save(self, pdf, path, garbage, clean, tag):
+        if garbage >= 4:
+            sc = getattr(self.config, "shared_context_cross_split_part", None)
+            if sc is not None and hasattr(sc, "has_bg_ocr"):
+                sc.has_bg_ocr = True
         return self.creator.save_pdf_with_timeout(
             pdf,
             path,

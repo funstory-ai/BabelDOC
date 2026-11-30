@@ -21,10 +21,10 @@ from babeldoc.babeldoc_exception.BabelDOCException import (
 from babeldoc.const import CACHE_FOLDER
 from babeldoc.const import WATERMARK_VERSION
 from babeldoc.format.pdf.document_il import il_version_1
-from babeldoc.format.pdf.document_il.backend.pdf_creater import SAVE_PDF_STAGE_NAME
-from babeldoc.format.pdf.document_il.backend.pdf_creater import SUBSET_FONT_STAGE_NAME
-from babeldoc.format.pdf.document_il.backend.pdf_creater import PDFCreater
-from babeldoc.format.pdf.document_il.backend.pdf_creater import reproduce_cmap
+from babeldoc.format.pdf.document_il.backend.pdf_assembler import SAVE_PDF_STAGE_NAME
+from babeldoc.format.pdf.document_il.backend.pdf_assembler import SUBSET_FONT_STAGE_NAME
+from babeldoc.format.pdf.document_il.backend.pdf_assembler import PdfAssembler
+from babeldoc.format.pdf.document_il.backend.pdf_assembler import reproduce_cmap
 from babeldoc.format.pdf.document_il.utils.fontmap import FontMapper
 from babeldoc.format.pdf.result_merger import ResultMerger
 from babeldoc.format.pdf.split_manager import SplitManager
@@ -33,7 +33,6 @@ from babeldoc.format.pdf.translation_config import TranslationConfig
 from babeldoc.format.pdf.translation_config import WatermarkOutputMode
 from babeldoc.progress_monitor import ProgressMonitor
 from babeldoc.rust_callback_bridge import CallbackRun
-from babeldoc.rust_debug_service import RustDebugSerializerService
 from babeldoc.rust_layout_service import LayoutService
 from babeldoc.rust_run_context import TranslatorProbeService
 from babeldoc.rust_run_context import create_document_run_context
@@ -185,34 +184,34 @@ def add_metadata(
         processed.append(path)
 
         temp_path = translate_config.get_working_file_path(f"{path.stem}.cmap.pdf")
-        pdf = pymupdf.open(path)
-        meta = pdf.metadata
-        if not meta:
-            meta = {}
-        creator = meta.get("creator", None)
-        producer = meta.get("producer", None)
-        if producer:
-            if not creator:
-                creator = producer
-            else:
-                creator += f", {producer}"
+        with pymupdf.open(path) as pdf:
+            meta = pdf.metadata
+            if not meta:
+                meta = {}
+            creator = meta.get("creator", None)
+            producer = meta.get("producer", None)
+            if producer:
+                if not creator:
+                    creator = producer
+                else:
+                    creator += f", {producer}"
 
-        producer_timestamp = (
-            0.0 if translate_config.deterministic_output else time.time()
-        )
-        translated_by = f"BabelDOC{WATERMARK_VERSION}_{producer_timestamp}_Translation_generated_by_AI,please_carefully_discern"
-        if translate_config.metadata_extra_data:
-            translated_by += f"_{translate_config.metadata_extra_data}"
-        meta["producer"] = translated_by
-        meta["creator"] = creator
+            producer_timestamp = (
+                0.0 if translate_config.deterministic_output else time.time()
+            )
+            translated_by = f"BabelDOC{WATERMARK_VERSION}_{producer_timestamp}_Translation_generated_by_AI,please_carefully_discern"
+            if translate_config.metadata_extra_data:
+                translated_by += f"_{translate_config.metadata_extra_data}"
+            meta["producer"] = translated_by
+            meta["creator"] = creator
 
-        for k, v in meta.items():
-            if v:
-                # 使用正则替换掉 surrogate 范围内的字符
-                meta[k] = re.sub(r"[\uD800-\uDFFF]", "", v)
+            for k, v in meta.items():
+                if v:
+                    # 使用正则替换掉 surrogate 范围内的字符
+                    meta[k] = re.sub(r"[\uD800-\uDFFF]", "", v)
 
-        pdf.set_metadata(meta)
-        safe_save(pdf, temp_path)
+            pdf.set_metadata(meta)
+            safe_save(pdf, temp_path)
         shutil.move(temp_path, path)
 
 
@@ -260,9 +259,9 @@ def fix_cmap(translate_result: TranslateResult, translate_config: TranslationCon
         processed.append(path)
 
         temp_path = translate_config.get_working_file_path(f"{path.stem}.cmap.pdf")
-        pdf = pymupdf.open(path)
-        reproduce_cmap(pdf)
-        safe_save(pdf, temp_path)
+        with pymupdf.open(path) as pdf:
+            reproduce_cmap(pdf)
+            safe_save(pdf, temp_path)
         shutil.move(temp_path, path)
 
 
@@ -330,7 +329,10 @@ def get_translation_stage(
         # Original logic for selective removal
         if not translation_config.table_model:
             should_remove.append(_TABLE_STAGE)
-        if translation_config.skip_scanned_detection:
+        if (
+            translation_config.skip_scanned_detection
+            or translation_config.resolved_ocr_mode in ("on", "off")
+        ):
             should_remove.append(_DETECT_SCANNED_STAGE)
         if not translation_config.auto_extract_glossary:
             should_remove.append(_TERM_STAGE)
@@ -405,17 +407,36 @@ async def async_translate(translation_config: TranslationConfig):
         report_interval=translation_config.report_interval,
     ) as pm:
         future = loop.run_in_executor(None, do_translate, pm, translation_config)
+        terminal_event = None
         try:
             async for event in callback:
                 event = event.kwargs
-                yield event
-                if event["type"] == "error":
+                if event["type"] in ("finish", "error"):
+                    terminal_event = event
                     break
+                yield event
         except CancelledError:
             cancel_event.set()
         except KeyboardInterrupt:
             logger.info("Translation cancelled by user through keyboard interrupt")
             cancel_event.set()
+    if terminal_event is not None:
+        logger.info("Waiting for translation worker to finish...")
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            cancel_event.set()
+            try:
+                await asyncio.shield(future)
+            except Exception:
+                pass
+            raise
+        except Exception:
+            if terminal_event["type"] != "error":
+                raise
+        yield terminal_event
+        return
+
     if cancel_event.is_set():
         future.cancel()
     logger.info("Waiting for translation to finish...")
@@ -575,6 +596,7 @@ def do_translate(
 ) -> TranslateResult:
     _require_stage_capture_feature(translation_config)
     run_context = None
+    split_original_doc = None
     rust_module = None
     rust_logging_started = False
     try:
@@ -582,7 +604,8 @@ def do_translate(
         original_pdf_path = translation_config.input_file
         logger.info(f"start to translate: {original_pdf_path}")
         try:
-            check_metadata(Document(original_pdf_path))
+            with Document(original_pdf_path) as metadata_doc:
+                check_metadata(metadata_doc)
         except InputFileGeneratedByBabelDOCError as e:
             logger.error(
                 f"input file {original_pdf_path} is generated by BabelDOC, Cannot translate files that have already been translated."
@@ -629,6 +652,8 @@ def do_translate(
                             translation_config.watermark_output_mode
                         )
                         original_doc = Document(original_pdf_path)
+                        split_original_doc = original_doc
+                        first_translated_part_dispatched = False
                         for i, split_point in enumerate(split_points):
                             try:
                                 # Create a copy of config for this part
@@ -657,7 +682,8 @@ def do_translate(
                                     continue
 
                                 # Only first part should do scanned detection if enabled
-                                if i > 0:
+                                if first_translated_part_dispatched:
+                                    part_config._is_subsequent_split_part = True
                                     part_config.skip_scanned_detection = True
 
                                 part_config.working_dir = (
@@ -720,6 +746,7 @@ def do_translate(
                                     part_config,
                                     run_context,
                                 )
+                                first_translated_part_dispatched = True
                                 results[i] = result
 
                             except Exception as e:
@@ -729,6 +756,9 @@ def do_translate(
                             finally:
                                 # Clean up part working directory
                                 translation_config.cleanup_part_working_dir(i)
+
+                        original_doc.close()
+                        split_original_doc = None
 
                         # Restore original watermark mode
                         translation_config.watermark_output_mode = (
@@ -802,8 +832,38 @@ def do_translate(
                     finally:
                         rust_module.stop_logging_run()
             finally:
-                pm.on_finish()
-                translation_config.cleanup_temp_files()
+                try:
+                    if split_original_doc is not None:
+                        split_original_doc.close()
+                finally:
+                    pm.on_finish()
+                    translation_config.cleanup_temp_files()
+
+
+def _remap_toc_entries(
+    toc_data: list[list],
+    kept_pages_1based: list[int],
+    new_page_count: int,
+    *,
+    alternating: bool = False,
+) -> list[list]:
+    page_map = {
+        old_page: (idx * 2 + 1 if alternating else idx + 1)
+        for idx, old_page in enumerate(kept_pages_1based)
+    }
+    remapped: list[list] = []
+    prev_level = 0
+    for entry in toc_data:
+        if len(entry) < 3:
+            continue
+        old_page = entry[2]
+        new_page = page_map.get(old_page)
+        if new_page is None or not (1 <= new_page <= new_page_count):
+            continue
+        level = max(1, min(int(entry[0]), prev_level + 1))
+        prev_level = level
+        remapped.append([level, entry[1], new_page, *entry[3:]])
+    return remapped
 
 
 def migrate_toc(
@@ -812,56 +872,70 @@ def migrate_toc(
     if translation_config.use_alternating_pages_dual:
         logger.info('skipping TOC migration for "use_alternating_pages_dual" mode')
         return
-    old_doc = Document(translation_config.input_file)
-    if not old_doc:
-        return
-    try:
-        fix_filter(old_doc)
-        fix_null_xref(old_doc)
-    except Exception:
-        logger.exception("auto fix failed, please check the pdf file")
+    with Document(translation_config.input_file) as old_doc:
+        if not old_doc:
+            return
+        try:
+            fix_filter(old_doc)
+            fix_null_xref(old_doc)
+        except Exception:
+            logger.exception("auto fix failed, please check the pdf file")
 
-    toc_data = old_doc.get_toc()
+        toc_data = old_doc.get_toc()
 
-    if not toc_data:
-        logger.info("No TOC found in the original PDF, skipping migration.")
-        return
+        if not toc_data:
+            logger.info("No TOC found in the original PDF, skipping migration.")
+            return
 
-    if translation_config.only_include_translated_page:
-        total_page = set(range(0, len(old_doc)))
+        if translation_config.only_include_translated_page:
+            kept_pages_1based = [
+                i + 1
+                for i in range(len(old_doc))
+                if translation_config.should_translate_page(i + 1)
+            ]
+        else:
+            kept_pages_1based = list(range(1, len(old_doc) + 1))
 
-        pages_to_translate = {
-            i for i in len(old_doc) if translation_config.should_translate_page(i + 1)
+        files = {
+            translate_result.dual_pdf_path,
+            # translate_result.mono_pdf_path,
+            translate_result.no_watermark_dual_pdf_path,
+            # translate_result.no_watermark_mono_pdf_path
         }
 
-        should_removed_page = list(total_page - pages_to_translate)
+        for f in files:
+            if not f:
+                continue
+            mig_toc_temp_input = translation_config.get_working_file_path(
+                "mig_toc_temp.pdf"
+            )
+            shutil.copy(f, mig_toc_temp_input)
+            with Document(mig_toc_temp_input.as_posix()) as new_doc:
+                if not new_doc:
+                    continue
 
-    files = {
-        translate_result.dual_pdf_path,
-        # translate_result.mono_pdf_path,
-        translate_result.no_watermark_dual_pdf_path,
-        # translate_result.no_watermark_mono_pdf_path
-    }
+                remapped_toc = _remap_toc_entries(
+                    toc_data,
+                    kept_pages_1based,
+                    len(new_doc),
+                    alternating=bool(
+                        getattr(translation_config, "use_alternating_pages_dual", False)
+                    ),
+                )
+                if not remapped_toc:
+                    logger.info(
+                        "No TOC entries remained after page remapping, skipping migration."
+                    )
+                    continue
 
-    for f in files:
-        if not f:
-            continue
-        mig_toc_temp_input = translation_config.get_working_file_path(
-            "mig_toc_temp.pdf"
-        )
-        shutil.copy(f, mig_toc_temp_input)
-        new_doc = Document(mig_toc_temp_input.as_posix())
-        if not new_doc:
-            continue
-
-        new_doc.set_toc(toc_data)
-        PDFCreater.save_pdf_with_timeout(
-            new_doc,
-            f.as_posix(),
-            translation_config=translation_config,
-            clean=not translation_config.skip_clean,
-            tag="mig_toc",
-        )
+                new_doc.set_toc(remapped_toc)
+                PdfAssembler.save_pdf_with_timeout(
+                    new_doc,
+                    f.as_posix(),
+                    translation_config=translation_config,
+                    clean=False,
+                    tag="mig_toc",
+                )
 
 
 # mediabox -> '[0 nul 792]'
@@ -911,7 +985,6 @@ def _rust_stage_configs(config, run_context):
         name: getattr(config, name)
         for name in (
             "skip_formula_offset_calculation",
-            "ocr_workaround",
             "remove_non_formula_lines",
             "figure_table_protection_threshold",
             "non_formula_line_iou_threshold",
@@ -921,7 +994,6 @@ def _rust_stage_configs(config, run_context):
     }
     paragraph = {
         "debug": config.debug,
-        "ocr_workaround": config.ocr_workaround,
         "merge_alternating_line_numbers": config.merge_alternating_line_numbers,
         "split_short_lines": config.split_short_lines,
         "short_line_split_factor": config.short_line_split_factor,
@@ -1028,26 +1100,35 @@ def _do_translate_single(
     _require_stage_capture_feature(translation_config)
     translation_config.progress_monitor = pm
 
-    if translation_config.shared_context_cross_split_part.auto_enabled_ocr_workaround:
+    snapshot = getattr(
+        translation_config.shared_context_cross_split_part, "ocr_mode_snapshot", None
+    )
+    is_subsequent = bool(
+        getattr(translation_config, "_is_subsequent_split_part", False)
+    )
+    if snapshot is not None:
+        translation_config.apply_ocr_mode_snapshot(
+            snapshot, is_subsequent_split_part=is_subsequent
+        )
+    elif translation_config.shared_context_cross_split_part.auto_enabled_ocr_workaround:
         translation_config.ocr_workaround = True
         translation_config.skip_scanned_detection = True
 
     original_pdf_path = translation_config.input_file
     if translation_config.debug:
-        doc_input = Document(original_pdf_path)
-        logger.debug("debug mode, save decompressed input pdf")
-        output_path = translation_config.get_working_file_path(
-            "input.decompressed.pdf",
-        )
-        # Fix null xref in PDF file
-        try:
-            _ = fix_null_page_content(doc_input)
-            fix_filter(doc_input)
-            fix_null_xref(doc_input)
-        except Exception:
-            logger.exception("auto fix failed, please check the pdf file")
-        safe_save(doc_input, output_path, expand=True, pretty=True)
-        del doc_input
+        with Document(original_pdf_path) as doc_input:
+            logger.debug("debug mode, save decompressed input pdf")
+            output_path = translation_config.get_working_file_path(
+                "input.decompressed.pdf",
+            )
+            # Fix null xref in PDF file
+            try:
+                _ = fix_null_page_content(doc_input)
+                fix_filter(doc_input)
+                fix_null_xref(doc_input)
+            except Exception:
+                logger.exception("auto fix failed, please check the pdf file")
+            safe_save(doc_input, output_path, expand=True, pretty=True)
 
     # Continue with original processing
     temp_pdf_path = translation_config.get_working_file_path("input.pdf")
@@ -1083,7 +1164,6 @@ def _do_translate_single(
                     if translation_config.should_translate_page(number + 1)
                 ],
                 "enable_graphic_element_process": translation_config.enable_graphic_element_process,
-                "ocr_workaround": translation_config.ocr_workaround,
                 "visual_roundtrip_mode": getattr(
                     translation_config,
                     "visual_roundtrip_mode",
@@ -1164,7 +1244,6 @@ def _do_translate_single(
                     WriterFileService(translation_config, mediabox_data, temp_pdf_path),
                     1,
                 )
-                services["debug"] = (RustDebugSerializerService(), 1)
                 services["probe_terms"] = (
                     TranslatorProbeService(term_translator, translator_supports_llm),
                     1,

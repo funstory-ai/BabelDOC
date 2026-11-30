@@ -1,5 +1,5 @@
 import asyncio
-import time
+import threading
 
 
 class Args:
@@ -13,6 +13,8 @@ class AsyncCallback:
         self.queue = asyncio.Queue()
         self.finished = False
         self.loop = asyncio.get_event_loop()
+        self._finish_lock = threading.Lock()
+        self._finish_scheduled = False
 
     def step_callback(self, *args, **kwargs):
         # Whenever a step is called, add to the queue but don't set finished to True, so __anext__ will continue
@@ -22,15 +24,18 @@ class AsyncCallback:
         # https://stackoverflow.com/a/49912853/2148718
         self.loop.call_soon_threadsafe(self.queue.put_nowait, args)
 
-        # Add a small delay to release the GIL, ensuring the event loop has time to process messages
-        time.sleep(0.01)
-
     def finished_callback(self, *args, **kwargs):
-        # Whenever a finished is called, add to the queue as with step, but also set finished to True, so __anext__
-        # will terminate after processing the remaining items
-        if self.finished:
-            return
-        self.step_callback(*args, **kwargs)
+        # Enqueue the terminal event and expose finished together on the event loop. Otherwise a
+        # consumer can observe finished with an empty queue before the scheduled enqueue runs.
+        with self._finish_lock:
+            if self._finish_scheduled:
+                return
+            self._finish_scheduled = True
+        terminal_args = Args(args, kwargs)
+        self.loop.call_soon_threadsafe(self._enqueue_finish, terminal_args)
+
+    def _enqueue_finish(self, args):
+        self.queue.put_nowait(args)
         self.finished = True
 
     def __await__(self):

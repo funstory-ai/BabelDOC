@@ -6,6 +6,7 @@ import threading
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from babeldoc.const import CACHE_FOLDER
 from babeldoc.format.pdf.split_manager import BaseSplitStrategy
@@ -31,6 +32,16 @@ class TitleContextSnapshot:
     layout_label: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class OcrModeSnapshot:
+    resolved_mode: str
+    ocr_mode: str | None = None
+    ocr_workaround: bool = False
+    skip_scanned_detection: bool = False
+    disable_rich_text_translate: bool = False
+    remove_non_formula_lines: bool = False
+
+
 class SharedContextCrossSplitPart:
     def __init__(self):
         self.first_paragraph: TitleContextSnapshot | None = None
@@ -39,7 +50,10 @@ class SharedContextCrossSplitPart:
         self.user_glossaries: list[Glossary] = []
         self.auto_extracted_glossary: Glossary | None = None
         self.raw_extracted_terms: list[tuple[str, str]] = []
+        self.norm_terms: set[str] = set()
         self.auto_enabled_ocr_workaround = False
+        self.has_bg_ocr = False
+        self.ocr_mode_snapshot: OcrModeSnapshot | None = None
         # Statistics for valid characters/text across the whole file
         self.valid_char_count_total: int = 0
         self.total_valid_text_token_count: int = 0
@@ -137,13 +151,29 @@ class SharedContextCrossSplitPart:
         self, auto_extract_enabled: bool
     ) -> list[Glossary]:
         with self._lock:
-            if auto_extract_enabled and self.auto_extracted_glossary:
-                return [self.auto_extracted_glossary]
-            else:
-                all_glossaries = list(self.user_glossaries)
-                if self.auto_extracted_glossary:
+            all_glossaries = list(self.user_glossaries)
+            if self.auto_extracted_glossary:
+                if not self.norm_terms:
                     all_glossaries.append(self.auto_extracted_glossary)
-                return all_glossaries
+                else:
+                    filtered_entries = [
+                        entry
+                        for entry in self.auto_extracted_glossary.entries
+                        if Glossary.normalize_source(entry.source)
+                        not in self.norm_terms
+                    ]
+                    if len(filtered_entries) == len(
+                        self.auto_extracted_glossary.entries
+                    ):
+                        all_glossaries.append(self.auto_extracted_glossary)
+                    elif filtered_entries:
+                        all_glossaries.append(
+                            Glossary(
+                                name=self.auto_extracted_glossary.name,
+                                entries=filtered_entries,
+                            )
+                        )
+            return all_glossaries
 
     def add_valid_counts(self, char_count: int, token_count: int):
         """Accumulate valid character and token counts in a threadsafe way."""
@@ -227,10 +257,24 @@ class TranslationConfig:
         capture_dir: str | Path | None = None,
         deterministic_output: bool = False,
         disable_parser_resource_limits: bool = False,
+        ocr_mode: Literal["auto", "on", "off"] | None = None,
+        remove_occluded_text: bool = True,
+        adaptive_ocr_mask: bool = True,
     ):
         if type(disable_parser_resource_limits) is not bool:
             raise TypeError("disable_parser_resource_limits must be a bool")
+        if type(remove_occluded_text) is not bool:
+            raise TypeError("remove_occluded_text must be a bool")
+        if type(adaptive_ocr_mask) is not bool:
+            raise TypeError("adaptive_ocr_mask must be a bool")
+        if ocr_mode is not None and ocr_mode not in ("auto", "on", "off"):
+            raise ValueError(
+                f"Invalid ocr_mode: {ocr_mode!r}; expected 'auto', 'on', 'off', or None"
+            )
         self.disable_parser_resource_limits = disable_parser_resource_limits
+        self.ocr_mode = ocr_mode
+        self.remove_occluded_text = remove_occluded_text
+        self.adaptive_ocr_mask = adaptive_ocr_mask
         self.translator = translator
         self.term_extraction_translator = term_extraction_translator or translator
         initial_user_glossaries = list(glossaries) if glossaries else []
@@ -294,12 +338,18 @@ class TranslationConfig:
         self.report_interval = report_interval
         self.min_text_length = min_text_length
         self.use_alternating_pages_dual = use_alternating_pages_dual
-        self.ocr_workaround = ocr_workaround
         self.merge_alternating_line_numbers = merge_alternating_line_numbers
+        self.ocr_workaround = ocr_workaround
+        self.auto_enable_ocr_workaround = auto_enable_ocr_workaround
+        self._snapshot_resolved_ocr_mode: str | None = None
 
-        if self.ocr_workaround:
+        effective_ocr_mode = self.resolved_ocr_mode
+        self.ocr_workaround = effective_ocr_mode == "on"
+        if effective_ocr_mode == "on":
             self.skip_scanned_detection = True
             self.disable_rich_text_translate = True
+        elif effective_ocr_mode == "off":
+            self.skip_scanned_detection = True
 
         # for backward compatibility
         if use_side_by_side_dual is False and use_alternating_pages_dual is False:
@@ -357,16 +407,11 @@ class TranslationConfig:
         self.custom_system_prompt = custom_system_prompt
         self.add_formula_placehold_hint = add_formula_placehold_hint
         self.auto_extract_glossary = auto_extract_glossary
-        self.auto_enable_ocr_workaround = auto_enable_ocr_workaround
         self.skip_translation = skip_translation
         self.only_parse_generate_pdf = only_parse_generate_pdf
 
         if self.skip_translation or self.only_parse_generate_pdf:
             self.auto_extract_glossary = False
-
-        if auto_enable_ocr_workaround:
-            self.ocr_workaround = False
-            self.skip_scanned_detection = False
 
         assert primary_font_family in [
             None,
@@ -403,6 +448,84 @@ class TranslationConfig:
 
         if self.ocr_workaround:
             self.remove_non_formula_lines = False
+
+    @property
+    def resolved_ocr_mode(self) -> str:
+        if self.ocr_mode in ("auto", "on", "off"):
+            return self.ocr_mode
+        if self.ocr_workaround:
+            return "on"
+        if self.auto_enable_ocr_workaround:
+            return "auto"
+        snapshot_mode = getattr(self, "_snapshot_resolved_ocr_mode", None)
+        if snapshot_mode in ("auto", "on", "off"):
+            return snapshot_mode
+        if self.skip_scanned_detection:
+            return "off"
+        return "auto"
+
+    @staticmethod
+    def _normalize_ocr_snapshot_fields(
+        resolved_mode: str,
+        *,
+        skip_scanned_detection: bool,
+        disable_rich_text_translate: bool,
+        remove_non_formula_lines: bool,
+        is_subsequent_split_part: bool = False,
+    ) -> tuple[bool, bool, bool, bool]:
+        if resolved_mode == "on":
+            return True, True, True, False
+        if resolved_mode == "off":
+            return False, True, disable_rich_text_translate, remove_non_formula_lines
+        return (
+            False,
+            True if is_subsequent_split_part else skip_scanned_detection,
+            disable_rich_text_translate,
+            remove_non_formula_lines,
+        )
+
+    def ocr_mode_snapshot(self) -> OcrModeSnapshot:
+        resolved_mode = self.resolved_ocr_mode
+        (
+            ocr_workaround,
+            skip_scanned_detection,
+            disable_rich_text_translate,
+            remove_non_formula_lines,
+        ) = self._normalize_ocr_snapshot_fields(
+            resolved_mode,
+            skip_scanned_detection=self.skip_scanned_detection,
+            disable_rich_text_translate=self.disable_rich_text_translate,
+            remove_non_formula_lines=self.remove_non_formula_lines,
+        )
+        return OcrModeSnapshot(
+            resolved_mode=resolved_mode,
+            ocr_mode=self.ocr_mode,
+            ocr_workaround=ocr_workaround,
+            skip_scanned_detection=skip_scanned_detection,
+            disable_rich_text_translate=disable_rich_text_translate,
+            remove_non_formula_lines=remove_non_formula_lines,
+        )
+
+    def apply_ocr_mode_snapshot(
+        self,
+        snapshot: OcrModeSnapshot,
+        *,
+        is_subsequent_split_part: bool = False,
+    ) -> None:
+        self.ocr_mode = snapshot.ocr_mode
+        self._snapshot_resolved_ocr_mode = snapshot.resolved_mode
+        (
+            self.ocr_workaround,
+            self.skip_scanned_detection,
+            self.disable_rich_text_translate,
+            self.remove_non_formula_lines,
+        ) = self._normalize_ocr_snapshot_fields(
+            snapshot.resolved_mode,
+            skip_scanned_detection=snapshot.skip_scanned_detection,
+            disable_rich_text_translate=snapshot.disable_rich_text_translate,
+            remove_non_formula_lines=snapshot.remove_non_formula_lines,
+            is_subsequent_split_part=is_subsequent_split_part,
+        )
 
     def parse_pages(self, pages_str: str | None) -> list[tuple[int, int]] | None:
         """解析页码字符串，返回页码范围列表

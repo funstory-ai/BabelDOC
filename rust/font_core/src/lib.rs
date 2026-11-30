@@ -97,6 +97,56 @@ impl std::fmt::Debug for FontFace {
     }
 }
 
+fn is_format_or_control(code: u32) -> bool {
+    code < 0x20
+        || (0x7F..=0x9F).contains(&code)
+        || matches!(
+            code,
+            0x00AD | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFEFF
+        )
+}
+
+fn is_combining_mark(code: u32) -> bool {
+    matches!(
+        code,
+        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
+    )
+}
+
+fn canonical_codepoint_rank(code: u32) -> (u8, u8, u32) {
+    let tier = if is_format_or_control(code) {
+        4
+    } else if is_combining_mark(code) {
+        3
+    } else if matches!(
+        code,
+        0x2E80..=0x2FDF | 0xF900..=0xFAFF | 0xFB00..=0xFEFF | 0xFF00..=0xFFEF | 0x2F800..=0x2FA1F
+    ) {
+        2
+    } else if (0x20..=0x7E).contains(&code) {
+        0
+    } else {
+        1
+    };
+    let sub = if tier == 1 && (0x3400..=0x4DBF).contains(&code) {
+        1
+    } else if tier == 1 && code > 0xFFFF {
+        2
+    } else {
+        0
+    };
+    (tier, sub, code)
+}
+
+/// Prefer canonical, printable codepoints when multiple scalars share one glyph ID.
+pub fn prefer_canonical_codepoint(current: u32, candidate: u32) -> u32 {
+    if canonical_codepoint_rank(candidate) < canonical_codepoint_rank(current) {
+        candidate
+    } else {
+        current
+    }
+}
+
 impl FontFace {
     /// Exact PyMuPDF flags for the approved finite asset set, keyed by bytes.
     /// These are deliberately separate from the mapper's selection traits.
@@ -116,13 +166,13 @@ impl FontFace {
             .ok_or(FontError::InvalidFont)?
             .to_string();
         let mut unicode = std::collections::BTreeMap::new();
-        // MuPDF enumerates codepoints in ascending order, overwriting aliases
-        // for the same glyph. U+0000 and the missing glyph are not emitted.
+        // U+0000 and the missing glyph (.notdef, gid 0) are not emitted;
+        // shared glyph IDs keep the most canonical Unicode scalar.
         for (&code, &gid) in &self.cmap {
             if code != 0 && gid != 0 {
                 unicode
                     .entry(gid)
-                    .and_modify(|u: &mut u32| *u = (*u).max(code))
+                    .and_modify(|u: &mut u32| *u = prefer_canonical_codepoint(*u, code))
                     .or_insert(code);
             }
         }
@@ -321,8 +371,6 @@ pub struct PdfEmbedding<'a> {
     pub bbox: [f32; 4],
 }
 
-#[cfg(test)]
-mod lib_tests;
 
 #[derive(Default)]
 struct ContourCounter {

@@ -426,21 +426,21 @@ step by step.
 
 <h2 id="star_hist">Star History</h2>
 
-<a href="https://star-history.com/#funstory-ai/babeldoc&Date">
+<a href="https://star-history.dera.page/#funstory-ai/babeldoc&type=Date">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=funstory-ai/babeldoc&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=funstory-ai/babeldoc&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=funstory-ai/babeldoc&type=Date"/>
+   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=funstory-ai/babeldoc&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=funstory-ai/babeldoc&type=Date" />
+   <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=funstory-ai/babeldoc&type=Date"/>
  </picture>
 </a>
 
-> [!WARNING]
-> **Important Interaction Note for `--auto-enable-ocr-workaround`:**
+> [!NOTE]
+> **OCR Mode (`--ocr-mode`) and Legacy Flag Precedence (v0.8.0+):**
 >
-> When `--auto-enable-ocr-workaround` is set to `true` (either via command line or config file):
+> BabelDOC uses a unified tri-state `ocr_mode` (`"auto"`, `"on"`, `"off"`), defaulting to `"auto"`:
 >
-> 1.  During the initial setup, the values for `ocr_workaround` and `skip_scanned_detection` will be forced to `false` by `TranslationConfig`, regardless of whether you also set `--ocr-workaround` or `--skip-scanned-detection` flags.
-> 2.  Then, during the scanned document detection phase (`DetectScannedFile` stage):
->     *   If the document is identified as heavily scanned (e.g., >80% scanned pages) AND `auto_enable_ocr_workaround` is `true` (i.e., `translation_config.auto_enable_ocr_workaround` is true), the system will then attempt to set both `ocr_workaround` to `true` and `skip_scanned_detection` to `true`.
+> 1.  `ocr_mode="auto"` (default): automatically classifies scanned / OCR text layers per paragraph, and raises `ScannedPDFError` if at least 80% of selected pages in the scan check are scanned without usable text (unless `skip_scanned_detection=True` is also set).
+> 2.  `ocr_mode="on"`: forces OCR handling, skips scanned-PDF rejection, and disables rich-text translation.
+> 3.  `ocr_mode="off"`: skips scanned-PDF rejection and disables OCR masking.
 >
-> This means that `--auto-enable-ocr-workaround` effectively gives the system control to enable OCR processing for scanned documents, potentially overriding manual settings for `--ocr-workaround` and `--skip_scanned_detection` based on its detection results. If the document is *not* detected as heavily scanned, then the initial `false` values for `ocr_workaround` and `skip_scanned_detection` (forced by `--auto-enable-ocr-workaround` at the `TranslationConfig` initialization stage) will remain in effect unless changed by other logic.
+> When `ocr_mode` is omitted, legacy boolean flags resolve in priority order: `ocr_workaround=True` selects `"on"` (taking precedence even if `auto_enable_ocr_workaround=True` is also set), followed by `auto_enable_ocr_workaround=True` (`"auto"`), then `skip_scanned_detection=True` (`"off"`), and default `"auto"` when none are enabled.
