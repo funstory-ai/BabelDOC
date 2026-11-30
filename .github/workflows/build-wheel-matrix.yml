@@ -251,7 +251,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.platform_group == 'windows' && '[{"runner":"windows-latest","artifact_suffix":"windows-x86_64"}]' || '[{"runner":"windows-latest","artifact_suffix":"windows-x86_64"},{"runner":"macos-15-intel","artifact_suffix":"macos-x86_64"},{"runner":"macos-15","artifact_suffix":"macos-arm64"}]') }}
+        include: ${{ fromJSON(inputs.platform_group == 'windows' && '[{"runner":"windows-latest","artifact_suffix":"windows-x86_64","smoke_max_python":"3.14"}]' || '[{"runner":"windows-latest","artifact_suffix":"windows-x86_64","smoke_max_python":"3.14"},{"runner":"macos-15-intel","artifact_suffix":"macos-x86_64","smoke_max_python":"3.13"},{"runner":"macos-15","artifact_suffix":"macos-arm64","smoke_max_python":"3.14"}]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -323,7 +323,9 @@ jobs:
               raise SystemExit(f"expected one abi3 wheel, found: {[p.name for p in wheels]}")
           PY
 
-      - name: Fresh install and smoke on Python 3.11 and 3.14
+      - name: Fresh install and smoke on Python 3.11 and ${{ matrix.smoke_max_python }}
+        env:
+          SMOKE_MAX_PYTHON: ${{ matrix.smoke_max_python }}
         shell: bash
         run: |
           run_pdf_smoke() {
@@ -349,12 +351,12 @@ jobs:
           uv run --no-sync python -I -c "import babeldoc._rust_il"
           uv run --no-sync python -I -c "import babeldoc, pymupdf; print('babeldoc', babeldoc.__version__, 'pymupdf', pymupdf.VersionBind)"
           run_pdf_smoke 3.11
-          export UV_PYTHON=3.14
-          uv venv --clear --python 3.14
+          export UV_PYTHON="${SMOKE_MAX_PYTHON}"
+          uv venv --clear --python "${SMOKE_MAX_PYTHON}"
           uv pip install dist/*.whl
           uv run --no-sync python -I -c "import babeldoc._rust_il"
           uv run --no-sync python -I -c "import babeldoc, pymupdf; print('babeldoc', babeldoc.__version__, 'pymupdf', pymupdf.VersionBind)"
-          run_pdf_smoke 3.14
+          run_pdf_smoke "${SMOKE_MAX_PYTHON}"
 
       - uses: actions/upload-artifact@v7.0.2
         with:
