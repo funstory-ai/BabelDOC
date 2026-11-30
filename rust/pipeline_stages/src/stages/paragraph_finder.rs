@@ -23,8 +23,8 @@ use std::sync::LazyLock;
 const LOG_TARGET: &str = "babeldoc.format.pdf.document_il.midend.paragraph_finder";
 static CID_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\(cid:\d+\)$").expect("literal CID regex"));
-static DOTS_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\.{20,}").expect("literal dots regex"));
+static DOT_RUN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\.(?:[\t\p{Zs}]*\.){9,}").expect("literal dots regex"));
 
 fn median(xs: &[f64]) -> f64 {
     match xs.len() {
@@ -112,6 +112,14 @@ fn text_chars(cs: &[ParagraphFinderCharacter]) -> String {
         }
     }
     out
+}
+
+fn line_has_dot_leader(line: &ParagraphFinderLine) -> bool {
+    // Only gaps *between* dots lower the contiguous threshold from 20 to 10.
+    DOT_RUN.find_iter(&text_chars(line.characters())).any(|m| {
+        let run = m.as_str();
+        run.len() >= 20 || run.bytes().any(|b| b != b'.')
+    })
 }
 
 fn layout_role_from_label(label: &str) -> ParagraphLayoutRole {
@@ -672,12 +680,11 @@ fn process_page(
             let prev = &paras[i].lines[j - 1];
             let curr = &paras[i].lines[j];
             let b = *prev.bounding_box();
-            let text = text_chars(prev.characters());
             let bullet = curr
                 .characters()
                 .first()
                 .is_some_and(lh::is_bullet_point);
-            if DOTS_PATTERN.is_match(&text)
+            if line_has_dot_leader(prev)
                 || (inputs.config.split_short_lines
                     && b.x2 - b.x < width * inputs.config.short_line_split_factor)
                 || bullet
@@ -740,6 +747,9 @@ fn process_page(
                 && j < paras.len()
                 && paras[i].layout_id == paras[j].layout_id
                 && paras[i].scope == paras[j].scope
+                // Page numbers between directory entries are not body line numbers.
+                && !paras[i].lines.iter().any(line_has_dot_leader)
+                && !paras[j].lines.iter().any(line_has_dot_leader)
             {
                 let mut tail = paras.remove(j);
                 paras[i].lines.append(&mut tail.lines);
