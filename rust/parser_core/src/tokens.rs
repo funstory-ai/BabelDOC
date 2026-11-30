@@ -177,22 +177,36 @@ pub(crate) fn python_bytes_repr(bytes: &[u8]) -> String {
     out.push(quote as char);
     out
 }
-pub fn decode_name(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let mut out = String::new();
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub(crate) fn decode_name_bytes(s: &str) -> Vec<u8> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '#' && i + 2 < chars.len() {
-            if let (Some(a), Some(b)) = (chars[i + 1].to_digit(16), chars[i + 2].to_digit(16)) {
-                out.push(((a * 16 + b) as u8) as char);
-                i += 3;
-                continue;
-            }
+    while i < bytes.len() {
+        if bytes[i] == b'#'
+            && i + 2 < bytes.len()
+            && let (Some(a), Some(b)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((a << 4) | b);
+            i += 3;
+            continue;
         }
-        out.push(chars[i]);
-        i += 1
+        out.push(bytes[i]);
+        i += 1;
     }
     out
+}
+
+pub fn decode_name(s: &str) -> String {
+    String::from_utf8_lossy(&decode_name_bytes(s)).into_owned()
 }
 
 pub(crate) fn canonical_name(s: &str) -> String {
@@ -664,7 +678,7 @@ impl<'a> Lexer<'a> {
                     let mut start = self.p;
                     let length = ["L", "Length"].iter().find_map(|key| {
                         dict.iter()
-                            .find(|(k, _)| k == key)
+                            .find(|(k, _)| decode_name(k) == *key)
                             .and_then(|(_, v)| match v {
                                 Token::Int(n) if *n >= 0 => usize::try_from(*n).ok(),
                                 _ => None,
@@ -730,5 +744,3 @@ impl<'a> Lexer<'a> {
     }
 }
 
-#[cfg(test)]
-mod tokens_tests;

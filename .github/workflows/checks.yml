@@ -13,27 +13,28 @@ jobs:
     name: Package and lightweight PDF smoke
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Select Rust toolchain
         shell: bash
         run: |
-          rustup toolchain install 1.95.0 --profile minimal
-          rustup default 1.95.0
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
 
       - name: Cache BabelDOC assets
-        uses: actions/cache@v5
+        uses: actions/cache@v6.1.0
         with:
           path: ~/.cache/babeldoc
           key: babeldoc-assets-${{ hashFiles('babeldoc/assets/embedding_assets_metadata.py') }}
 
       - name: Setup uv with Python 3.12
-        uses: astral-sh/setup-uv@85856786d1ce8acfbcc2f13a5f3fbd6b938f9f41 # v7.1.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
-          enable-cache: true
+          enable-cache: auto
+          prune-cache: true
           cache-dependency-glob: "uv.lock"
           activate-environment: true
 

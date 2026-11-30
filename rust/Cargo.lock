@@ -69,50 +69,47 @@ dependencies = [
 ]
 
 [[package]]
-name = "babeldoc-il-types"
+name = "babeldoc-ir"
 version = "0.1.0"
 dependencies = [
+ "babeldoc-ir-codegen",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "babeldoc-ir-core"
+name = "babeldoc-ir-codegen"
 version = "0.1.0"
 dependencies = [
- "babeldoc-il-types",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "babeldoc-parser-core"
+version = "0.1.0"
+dependencies = [
+ "babeldoc-ir",
+ "babeldoc-writer-core",
+ "freetype-rs",
+ "libz-sys",
+ "log",
+ "lopdf",
  "ruzstd",
  "serde",
  "serde_json",
- "sha2",
+ "tiktoken-rs",
 ]
 
 [[package]]
-name = "babeldoc-p2-bridge"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "babeldoc-il-types",
- "babeldoc-ir-core",
- "babeldoc-p2-stages",
- "babeldoc-parser-core",
- "babeldoc-writer-core",
- "log",
- "pyo3",
- "serde",
- "serde_json",
- "tokio",
- "zstd",
-]
-
-[[package]]
-name = "babeldoc-p2-stages"
+name = "babeldoc-pipeline-stages"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "babeldoc-font-core",
- "babeldoc-il-types",
- "babeldoc-ir-core",
+ "babeldoc-ir",
  "fastrand",
  "log",
  "rayon",
@@ -123,20 +120,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "babeldoc-parser-core"
+name = "babeldoc-py-bridge"
 version = "0.1.0"
 dependencies = [
- "babeldoc-il-types",
- "babeldoc-ir-core",
+ "async-trait",
+ "babeldoc-ir",
+ "babeldoc-parser-core",
+ "babeldoc-pipeline-stages",
  "babeldoc-writer-core",
- "freetype-rs",
- "libz-sys",
  "log",
- "lopdf",
- "ruzstd",
+ "pyo3",
  "serde",
  "serde_json",
- "tiktoken-rs",
+ "sha2",
+ "tokio",
  "zstd",
 ]
 
@@ -145,11 +142,9 @@ name = "babeldoc-writer-core"
 version = "0.1.0"
 dependencies = [
  "babeldoc-font-core",
- "babeldoc-ir-core",
+ "babeldoc-ir",
  "log",
  "lopdf",
- "ruzstd",
- "serde_json",
 ]
 
 [[package]]
@@ -660,6 +655,16 @@ name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "prettyplease"
+version = "0.2.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "proc-macro2"

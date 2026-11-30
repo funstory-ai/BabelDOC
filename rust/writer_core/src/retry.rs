@@ -16,6 +16,12 @@ pub trait WriteAttempt {
 pub fn write_with_retry<A: WriteAttempt + ?Sized>(
     run: &mut A,
 ) -> std::result::Result<(A::Value, u8), A::Error> {
+    babeldoc_ir::known_wrong!(
+        id = "H49",
+        stage = "Writer",
+        summary = "Retries any ordinary error by re-running attempt 2 with check_font_exists=true, silently dropping characters with missing object-local fonts without rolling back attempt-1 IR font mutations",
+        stage2_note = "Separate font-missing fallback from non-font ordinary exceptions and keep Writer drawing read-only in M4",
+    );
     for number in 1..=2 {
         let body = run.attempt(number == 2);
         let cleanup = run.close();
@@ -44,5 +50,3 @@ pub fn write_with_retry<A: WriteAttempt + ?Sized>(
     unreachable!("at most two attempts")
 }
 
-#[cfg(test)]
-mod retry_tests;

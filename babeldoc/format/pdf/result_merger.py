@@ -3,7 +3,7 @@ from pathlib import Path
 
 from pymupdf import Document
 
-from babeldoc.format.pdf.document_il.backend.pdf_creater import PDFCreater
+from babeldoc.format.pdf.document_il.backend.pdf_assembler import PdfAssembler
 from babeldoc.format.pdf.translation_config import TranslateResult
 from babeldoc.format.pdf.translation_config import TranslationConfig
 
@@ -170,6 +170,21 @@ class ResultMerger:
 
         return merged_result
 
+    def _merge_garbage(self) -> int:
+        if getattr(self.config, "ocr_workaround", False):
+            return 4
+        if getattr(self.config, "ocr_mode", None) == "on":
+            return 4
+        if getattr(self.config, "resolved_ocr_mode", None) == "on":
+            return 4
+        sc = getattr(self.config, "shared_context_cross_split_part", None)
+        if sc is not None and (
+            getattr(sc, "has_bg_ocr", False)
+            or getattr(sc, "auto_enabled_ocr_workaround", False)
+        ):
+            return 4
+        return 1
+
     def _merge_pdfs(
         self, pdf_paths: list[str | Path], output_name: str, tag: str
     ) -> Path:
@@ -179,16 +194,28 @@ class ResultMerger:
 
         output_path = self.config.get_output_file_path(output_name)
         merged_doc = Document()
+        try:
+            for pdf_path in pdf_paths:
+                with Document(str(pdf_path)) as doc:
+                    merged_doc.insert_pdf(doc)
 
-        for pdf_path in pdf_paths:
-            doc = Document(str(pdf_path))
-            merged_doc.insert_pdf(doc)
-
-        merged_doc = PDFCreater.subset_fonts_in_subprocess(
-            merged_doc, self.config, tag=tag
-        )
-        PDFCreater.save_pdf_with_timeout(
-            merged_doc, str(output_path), translation_config=self.config
-        )
+            if not getattr(self.config, "skip_clean", False):
+                subset_doc = PdfAssembler.subset_fonts_in_subprocess(
+                    merged_doc, self.config, tag=tag
+                )
+                if subset_doc is not merged_doc:
+                    merged_doc.close()
+                    merged_doc = subset_doc
+            PdfAssembler.save_pdf_with_timeout(
+                merged_doc,
+                str(output_path),
+                translation_config=self.config,
+                garbage=self._merge_garbage(),
+                clean=False,
+                tag=tag,
+            )
+        finally:
+            if not getattr(merged_doc, "is_closed", True):
+                merged_doc.close()
 
         return output_path

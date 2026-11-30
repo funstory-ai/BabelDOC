@@ -243,5 +243,3 @@ impl Expansion {
     }
 }
 
-#[cfg(test)]
-mod expansion_tests;

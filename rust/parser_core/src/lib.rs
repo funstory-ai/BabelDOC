@@ -24,27 +24,10 @@ fn operation_args(stack: &mut Vec<Token>, op: &str, operands: Vec<Token>) -> Res
     Ok(Some(stack.split_off(stack.len() - n)))
 }
 
-#[cfg(test)]
-#[allow(dead_code)]
-#[path = "resource_v3_oracle/tokens_b20.rs"]
-mod tokens_b20;
-#[cfg(test)]
-#[allow(dead_code)]
-#[path = "resource_v3_oracle/page_access_b20.rs"]
-mod page_access_b20;
-#[cfg(test)]
-#[allow(dead_code)]
-#[path = "resource_v3_oracle/page_access_v2.rs"]
-mod page_access_v2;
-#[cfg(test)]
-#[allow(dead_code)]
-#[path = "resource_v3_oracle/type3_b20.rs"]
-mod type3_b20;
-#[cfg(test)]
-mod resource_v3_tests;
 
 pub mod fonts;
 pub mod object_numbers;
+mod ocr_signals;
 mod page_access;
 mod expansion;
 mod pool;
@@ -52,8 +35,7 @@ mod projection;
 mod tokens;
 mod type3;
 pub mod valid_text;
-use babeldoc_ir_core as ir;
-use ir::{Edge, Node, NodeData, PythonValue};
+use babeldoc_ir as ir;
 use lopdf::{Dictionary, Document as Pdf, Object, ObjectId};
 pub use lopdf::resource::ParserDiagnostics;
 use serde::Deserialize;
@@ -228,47 +210,31 @@ pub fn translate(m: Matrix, p: [f64; 2]) -> Matrix {
         p[0] * m[1] + p[1] * m[3] + m[5],
     ]
 }
-pub fn edge(n: NodeData) -> Edge {
-    Edge::Inline(Box::new(Node::new(n)))
+pub fn to_bbox(b: [f64; 4]) -> ir::BoundingBox {
+    ir::BoundingBox {
+        x: b[0],
+        y: b[1],
+        x2: b[2],
+        y2: b[3],
+    }
 }
-fn font_edge_identity(edge: &Edge) -> usize {
-    match edge {
-        Edge::Shared(key) => *key,
-        Edge::Inline(node) => std::ptr::from_ref(node.as_ref()) as usize,
-        Edge::ImmutableBaseOperations(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutableBox(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutableGraphicState(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfAffineTransform(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfFontCharBoundingBox(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfInlineForm(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfMatrix(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfPath(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfXobjForm(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutableCropbox(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutableMediabox(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePageLayout(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfFigure(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfFont(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfFormSubtype(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfOriginalPath(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfOriginalPathPrimitive(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfRectangle(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfStyle(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutableVisualBbox(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfCharacter(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfCurve(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfForm(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfSameStyleUnicodeCharacters(node) => {
-            std::sync::Arc::as_ptr(node) as usize
+pub fn to_pdf_matrix(m: Matrix) -> ir::PdfMatrix {
+    ir::PdfMatrix {
+        a: m[0],
+        b: m[1],
+        c: m[2],
+        d: m[3],
+        e: m[4],
+        f: m[5],
+    }
+}
+pub fn to_render_scope(xid: i64) -> ir::RenderScope {
+    if xid == 0 {
+        ir::RenderScope::PageMainStream
+    } else {
+        ir::RenderScope::FormXobject {
+            xobj_id: ir::XobjId(xid as u32),
         }
-        Edge::ImmutablePdfXobject(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfFormula(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfLine(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfSameStyleCharacters(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfParagraphComposition(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePdfParagraph(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutablePage(node) => std::sync::Arc::as_ptr(node) as usize,
-        Edge::ImmutableDocument(node) => std::sync::Arc::as_ptr(node) as usize,
     }
 }
 pub fn bounds(points: impl Iterator<Item = [f64; 2]>) -> [f64; 4] {
@@ -286,16 +252,42 @@ pub fn bounds(points: impl Iterator<Item = [f64; 2]>) -> [f64; 4] {
     }
     if b[0] == f64::INFINITY { [0.; 4] } else { b }
 }
-pub fn box_edge(b: [f64; 4]) -> Edge {
-    edge(NodeData::Box(ir::DataBox {
-        x: Some(b[0]),
-        y: Some(b[1]),
-        x2: Some(b[2]),
-        y2: Some(b[3]),
-    }))
-}
-pub fn py_matrix(m: Matrix) -> Vec<PythonValue> {
-    m.into_iter().map(PythonValue::Float).collect()
+fn path_bounds(ctm: Matrix, path: &[ir::PathOp]) -> Option<[f64; 4]> {
+    let mut b = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut any = false;
+    let mut push_pt = |p: ir::Point2D| {
+        let q = pt(ctm, [p.x, p.y]);
+        b[0] = b[0].min(q[0]);
+        b[1] = b[1].min(q[1]);
+        b[2] = b[2].max(q[0]);
+        b[3] = b[3].max(q[1]);
+        any = true;
+    };
+    for op in path {
+        match *op {
+            ir::PathOp::MoveTo(p) | ir::PathOp::LineTo(p) => push_pt(p),
+            ir::PathOp::CurveTo { c1, c2, to } => {
+                push_pt(c1);
+                push_pt(c2);
+                push_pt(to);
+            }
+            ir::PathOp::CurveToV { c2, to } => {
+                push_pt(c2);
+                push_pt(to);
+            }
+            ir::PathOp::CurveToY { c1, to } => {
+                push_pt(c1);
+                push_pt(to);
+            }
+            ir::PathOp::ClosePath => {}
+        }
+    }
+    any.then_some(b)
 }
 pub fn cm(m: Matrix) -> String {
     m.iter()
@@ -523,43 +515,30 @@ fn streams(pdf: &Pdf, o: &Object, out: &mut Vec<u8>) -> Result<()> {
     }
     Ok(())
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 struct Snapshot {
-    tail: Option<usize>,
-    latest: Vec<(String, u64)>,
-    next: u64,
-    count: u64,
+    tail: Option<ir::GraphicOpId>,
+    has_ctm_aware: bool,
 }
-#[derive(Clone)]
-struct Clip {
-    path: std::sync::Arc<[Segment]>,
-    ctm: Matrix,
+struct PendingClipNode {
+    parent: Option<std::rc::Rc<PendingClipNode>>,
+    path: Vec<ir::PathOp>,
+    ctm: ir::PdfMatrix,
     evenodd: bool,
-}
-struct ClipList {
-    parent: Option<std::sync::Arc<ClipList>>,
-    clip: std::sync::Arc<Clip>,
-    formatted: std::sync::Mutex<Option<FormattedClip>>,
-    #[cfg(test)]
-    format_misses: std::sync::atomic::AtomicUsize,
-}
-struct FormattedClip {
-    target_bits: [u64; 6],
-    text: Option<String>,
-}
-#[derive(Clone)]
-struct TextClip {
-    ops: String,
-    ctm: Matrix,
-}
-#[derive(Clone)]
-struct Segment {
-    op: String,
-    coords: Vec<f64>,
+    materialized: std::cell::Cell<Option<ir::ClipId>>,
 }
 #[derive(Clone)]
 struct State {
     ctm: Matrix,
+    ca: f64,
+    ca_stroke: f64,
+    fill_cs: ocr_signals::ColorSpaceKind,
+    fill_color: ocr_signals::ColorVal,
+    stroke_cs: ocr_signals::ColorSpaceKind,
+    stroke_color: ocr_signals::ColorVal,
+    clip_bbox: Option<[f64; 4]>,
+    has_clip: bool,
+    graphic_clip: Option<[f64; 4]>,
     font: Option<String>,
     size: f64,
     tc: f64,
@@ -571,12 +550,21 @@ struct State {
     tm: Matrix,
     line: [f64; 2],
     in_text: bool,
-    text_clip: Option<std::sync::Arc<TextClip>>,
+    text_clip: Option<std::sync::Arc<ir::TextClip>>,
 }
 impl Default for State {
     fn default() -> Self {
         Self {
             ctm: ID,
+            ca: 1.0,
+            ca_stroke: 1.0,
+            fill_cs: ocr_signals::ColorSpaceKind::Gray,
+            fill_color: ocr_signals::ColorVal::Gray(0.0),
+            stroke_cs: ocr_signals::ColorSpaceKind::Gray,
+            stroke_color: ocr_signals::ColorVal::Gray(0.0),
+            clip_bbox: None,
+            has_clip: false,
+            graphic_clip: None,
             font: None,
             size: 0.,
             tc: 0.,
@@ -609,10 +597,14 @@ struct ScopeFonts {
 struct Parser {
     pdf: Pdf,
     config: Config,
-    table: ir::Table,
-    history: ir::History,
+    graphic_states: ir::GraphicStatePool,
+    doc_fonts: ir::FontPool,
+    curve_ctm_pool: ir::CurveCtmPool,
+    graphic_ops: ir::GraphicOpPool,
+    clips: ir::ClipPool,
+    op_intern: HashMap<u64, Vec<ir::GraphicOpId>>,
     pool: pool::GraphicPool,
-    curve_ctms: HashMap<[u64; 6], ir::CurveCtm>,
+    curve_ctms: HashMap<[u64; 6], ir::CtmId>,
     font_cache: HashMap<ObjectId, std::sync::Arc<fonts::FontBackend>>,
     font_resources: fonts::FontResourceCache,
     diagnostics: ParserDiagnostics,
@@ -627,24 +619,29 @@ struct Parser {
     scope_font_cache: HashMap<Vec<String>, ScopeFonts>,
     emitted_fonts: HashSet<(i64, String)>,
     projected_descents: HashMap<(i64, String), f64>,
-    box_cache: HashMap<(i64, String, u64), Vec<Edge>>,
     bbox_maps: Vec<projection::BboxMap>,
     bbox_map_cache: HashMap<(i64, String, u64), usize>,
     page_bbox_maps: HashMap<Option<i64>, usize>,
     legacy_cache: HashMap<(i64, String), f64>,
     font_names: Vec<Vec<String>>,
-    available_fonts: Vec<(String, Edge)>,
+    available_fonts: Vec<(String, ir::FontId)>,
     render: i64,
     xinc: i64,
-    page: ir::DataPage,
-    xobjects: Vec<ir::DataPdfXobject>,
+    page_number: ir::PageNumber,
+    page_object_id: ir::PageObjectId,
+    cropbox: ir::BoundingBox,
+    page_fonts: Vec<ir::FontId>,
+    styles: ir::StylePool,
+    ungrouped_characters: Vec<ir::ParserCharacter>,
+    curves: Vec<ir::ParserCurve>,
+    forms: Vec<ir::ParserFormInstance>,
+    xobjects: Vec<ir::ParserFormXobject>,
     scope_path: Vec<String>,
-    xobject_paths: Vec<Vec<String>>,
-    end_operations: HashMap<Vec<String>, String>,
     valid_text: Vec<Vec<String>>,
+    ocr_tracker: ocr_signals::PageOcrTracker,
 }
 pub struct Parsed {
-    pub document: ir::Document,
+    pub document: ir::ParserIrDocument,
     pub page_text: Vec<Vec<String>>,
     pub diagnostics: ParserDiagnostics,
     /// Parser-selected source-page objects in full-document ordinal order.
@@ -749,8 +746,12 @@ fn parse_loaded_with_diagnostics(
     let mut p = Parser {
         pdf,
         config,
-        table: ir::Table::default(),
-        history: ir::History::default(),
+        graphic_states: ir::GraphicStatePool::new(),
+        doc_fonts: ir::FontPool::new(),
+        curve_ctm_pool: ir::CurveCtmPool::new(),
+        graphic_ops: ir::GraphicOpPool::new(),
+        clips: ir::ClipPool::new(),
+        op_intern: HashMap::new(),
         pool: pool::GraphicPool::default(),
         curve_ctms: HashMap::new(),
         font_cache: HashMap::new(),
@@ -765,7 +766,6 @@ fn parse_loaded_with_diagnostics(
         scope_font_cache: HashMap::new(),
         emitted_fonts: HashSet::new(),
         projected_descents: HashMap::new(),
-        box_cache: HashMap::new(),
         bbox_maps: Vec::new(),
         bbox_map_cache: HashMap::new(),
         page_bbox_maps: HashMap::new(),
@@ -774,12 +774,18 @@ fn parse_loaded_with_diagnostics(
         available_fonts: vec![],
         render: 0,
         xinc: 0,
-        page: Default::default(),
+        page_number: ir::PageNumber(0),
+        page_object_id: ir::PageObjectId(0),
+        cropbox: to_bbox([0.; 4]),
+        page_fonts: vec![],
+        styles: ir::StylePool::new(),
+        ungrouped_characters: vec![],
+        curves: vec![],
+        forms: vec![],
         xobjects: vec![],
         scope_path: vec![],
-        xobject_paths: vec![],
-        end_operations: HashMap::new(),
         valid_text: vec![],
+        ocr_tracker: ocr_signals::PageOcrTracker::default(),
     };
     let result = p.run(observer);
     #[cfg(test)]
@@ -788,11 +794,18 @@ fn parse_loaded_with_diagnostics(
     drop(p);
     #[cfg(feature = "memory-profile")]
     memory_checkpoint("after_parser_drop", serde_json::json!({}));
-    let (root, table, history, page_text, page_objects) = result?;
-    let document = ir::Document::from_parts(root, table, history)
-        .map_err(|e| Error::new("IRError", e.to_string()))?;
+    let (document, page_text, page_objects) = result?;
     #[cfg(feature = "memory-profile")]
-    memory_checkpoint("after_attach", document.memory_profile());
+    memory_checkpoint(
+        "after_attach",
+        serde_json::json!({
+            "pages": document.pages().len(),
+            "graphic_states": document.graphic_states().len(),
+            "fonts": document.fonts().len(),
+            "curve_ctms": document.curve_ctms().len(),
+            "history": document.history().len(),
+        }),
+    );
     Ok(Parsed {
         document,
         page_text,
@@ -803,20 +816,49 @@ fn parse_loaded_with_diagnostics(
     })
 }
 impl Parser {
+    fn materialize_clip(
+        &mut self,
+        clip: Option<&std::rc::Rc<PendingClipNode>>,
+    ) -> Option<ir::ClipId> {
+        let mut chain = Vec::new();
+        let mut cur = clip;
+        let mut parent_id = None;
+        while let Some(node) = cur {
+            if let Some(id) = node.materialized.get() {
+                parent_id = Some(id);
+                break;
+            }
+            chain.push(node);
+            cur = node.parent.as_ref();
+        }
+        for node in chain.into_iter().rev() {
+            let id = self.clips.push(ir::ClipNode {
+                parent: parent_id,
+                path: node.path.clone(),
+                ctm: node.ctm,
+                evenodd: node.evenodd,
+            });
+            node.materialized.set(Some(id));
+            parent_id = Some(id);
+        }
+        parent_id
+    }
+
     fn charge_clip_output(
         &self,
-        clips: Option<&ClipList>,
+        clip_id: Option<ir::ClipId>,
         expansion: &mut expansion::Expansion,
         object: Option<ObjectId>,
     ) -> Result<()> {
-        let mut current = clips;
-        while let Some(node) = current {
+        let mut current = clip_id;
+        while let Some(id) = current {
+            let node = self.clips.get(id);
             expansion.clip_node(
-                std::ptr::from_ref(node) as usize,
-                node.clip.path.len().saturating_add(1),
+                id.0,
+                node.path.len().saturating_add(1),
                 object,
             )?;
-            current = node.parent.as_deref();
+            current = node.parent;
         }
         Ok(())
     }
@@ -824,20 +866,16 @@ impl Parser {
         self.render += 1;
         self.render
     }
-    fn base(&self, s: &str) -> Result<Edge> {
-        let bytes = zstd::encode_all(s.as_bytes(), 0)
-            .map_err(|e| Error::new("ZstdError", e.to_string()))?;
-        let value = base85(&bytes);
-        Ok(edge(NodeData::BaseOperations(ir::DataBaseOperations {
-            value,
-        })))
-    }
     fn run(
         &mut self,
         observer: &mut impl ParseObserver,
-    ) -> Result<(Node, ir::Table, ir::History, Vec<Vec<String>>, Vec<ObjectId>)> {
+    ) -> Result<(ir::ParserIrDocument, Vec<Vec<String>>, Vec<ObjectId>)> {
         let ids = page_access::page_ids(&self.pdf)?;
-        let page_objects = ids.iter().map(|(_, id)| *id).collect();
+        let page_objects: Vec<ObjectId> = ids.iter().map(|(_, id)| *id).collect();
+        let ir_page_objects: Vec<ir::PageObjectId> = page_objects
+            .iter()
+            .map(|id| ir::PageObjectId(id.0))
+            .collect();
         let mut views = Vec::new();
         for (one, id) in ids {
             let n = (one - 1) as usize;
@@ -870,7 +908,7 @@ impl Parser {
             if let Ok(o) = self.pdf.get_dictionary(id)?.get(b"Contents") {
                 streams(&self.pdf, o, &mut data).map_err(|e| e.at_page(n))?
             }
-            views.push((n, raw, rotate, resources, data));
+            views.push((n, id, raw, rotate, resources, data));
         }
         // load_page_views materializes every selected page before any backend
         // construction. Preserve its failure precedence on malformed documents.
@@ -879,9 +917,8 @@ impl Parser {
         }
         observer.start(views.len())?;
         let mut pages = Vec::new();
-        for (n, raw, rotate, resources, data) in views {
+        for (n, id, raw, rotate, resources, data) in views {
             observer.page_start()?;
-            self.table.begin_page_scope();
             let crop = if !self
                 .config
                 .visual_roundtrip_mode
@@ -891,21 +928,16 @@ impl Parser {
             } else {
                 raw
             };
-            self.page = ir::DataPage {
-                page_number: Some(n as i64),
-                unit: Some("point".into()),
-                cropbox: Some(edge(NodeData::Cropbox(ir::DataCropbox {
-                    r#box: Some(box_edge(crop)),
-                }))),
-                mediabox: Some(edge(NodeData::Mediabox(ir::DataMediabox {
-                    r#box: Some(box_edge(raw)),
-                }))),
-                ..Default::default()
-            };
+            self.page_number = ir::PageNumber(n as u32);
+            self.page_object_id = ir::PageObjectId(id.0);
+            self.cropbox = to_bbox(crop);
+            self.page_fonts.clear();
+            self.styles = ir::StylePool::new();
+            self.ungrouped_characters.clear();
+            self.curves.clear();
+            self.forms.clear();
             self.xobjects.clear();
             self.scope_path.clear();
-            self.xobject_paths.clear();
-            self.end_operations.clear();
             self.legacy_cache.clear();
             self.emitted_fonts.clear();
             self.projected_descents.clear();
@@ -916,11 +948,18 @@ impl Parser {
             self.prepare_form_resources(&resources);
             self.scope_font_cache.clear();
             self.fallback_fonts.clear();
+            self.ocr_tracker = ocr_signals::PageOcrTracker::new(raw);
+            ir::known_wrong!(
+                id = "available_fonts",
+                stage = "Parser",
+                summary = "Parser::available_fonts is not cleared across pages, leaking prior pages' top-level fonts into subsequent pages' FormXobject.fonts",
+                stage2_note = "Scope available_fonts per page or track resource inheritance explicitly per scope",
+            );
             let fs = self.fonts(resources.as_ref())?;
             self.install_fonts(&fs, None, false)?;
             let mut active = HashSet::new();
             let mut expansion = expansion::Expansion::new(self.pdf.parser_policy, "form");
-            let inner = self.scope(
+            self.scope(
                 &data,
                 resources.as_ref(),
                 fs,
@@ -932,75 +971,348 @@ impl Parser {
                 0,
                 None,
             ).map_err(|e| e.at_page(n))?;
-            let wrapped = format!(
-                "q {inner} Q {} cm",
-                cm([1., 0., 0., 1., -crop[0], -crop[1]])
-            );
-            self.page.base_operations = Some(self.base(&wrapped)?);
-            for i in 0..self.xobjects.len() {
-                if let Some(text) = self.end_operations.get(&self.xobject_paths[i]) {
-                    self.xobjects[i].base_operations = Some(self.base(text)?);
+            let ocr_signals = self.ocr_tracker.page_signals();
+            let bg_images = self.ocr_tracker.bg_images_for_occlusion();
+            if !bg_images.is_empty() {
+                for ch in &mut self.ungrouped_characters {
+                    let ir::RenderOrder::Original { order, .. } = *ch.render_order() else {
+                        continue;
+                    };
+                    let b = *ch.bounding_box();
+                    let ch_box = [b.x, b.y, b.x2, b.y2];
+                    let occluded = bg_images.iter().any(|im| {
+                        im.order > order && ocr_signals::boxes_intersect(im.bbox, ch_box)
+                    });
+                    if occluded {
+                        let ir::ParserCharacterPayload::SourceGlyph { visibility, .. } =
+                            ch.payload_mut();
+                        visibility.occluded_by_bg = true;
+                    }
                 }
             }
-            self.page.pdf_xobject = std::mem::take(&mut self.xobjects)
-                .into_iter()
-                .map(|x| self.table.attach(Node::new(NodeData::PdfXobject(x))))
-                .collect();
-            pages.push(
-                self.table
-                    .attach(Node::new(NodeData::Page(std::mem::take(&mut self.page)))),
+            let case3_candidates = ocr_signals::find_case3_candidates(
+                self.ocr_tracker.crop(),
+                &self.ungrouped_characters,
+                self.ocr_tracker.opaque_graphics(),
             );
+            let page = ir::ParserIrPage::new(
+                self.page_number,
+                self.page_object_id,
+                self.cropbox,
+                ocr_signals,
+                case3_candidates,
+                std::mem::take(&mut self.xobjects),
+                std::mem::take(&mut self.page_fonts),
+                std::mem::take(&mut self.styles),
+                std::mem::take(&mut self.ungrouped_characters),
+                std::mem::take(&mut self.curves),
+                std::mem::take(&mut self.forms),
+            );
+            pages.push(page);
             observer.page_end(self.valid_text.last().unwrap())?;
-            self.table.finish_page_scope();
             if !observer.retain_page_text() {
                 self.valid_text.pop();
             }
             #[cfg(feature = "memory-profile")]
             memory_checkpoint(
                 "page_assembled",
-                serde_json::json!({"page":n,"characters":self.valid_text.last().map(Vec::len),"table":self.table.memory_profile(None),"bbox_maps":self.bbox_maps.iter().map(|m|m.memory_profile()).collect::<Vec<_>>()}),
+                serde_json::json!({"page":n,"characters":self.valid_text.last().map(Vec::len),"graphic_states":self.graphic_states.len(),"fonts":self.doc_fonts.len(),"bbox_maps":self.bbox_maps.iter().map(|m|m.memory_profile()).collect::<Vec<_>>()}),
             );
         }
         if pages.is_empty() {
             return Err(Error::new("AssertionError", "total_pages > 0"));
         }
-        let count = pages.len() as i64;
-        let root = Node::new(NodeData::Document(ir::DataDocument {
-            page: pages,
-            total_pages: Some(count),
-        }));
         #[cfg(feature = "memory-profile")]
-        memory_checkpoint("before_attach", self.table.memory_profile(Some(&root)));
+        memory_checkpoint(
+            "before_attach",
+            serde_json::json!({"pages":pages.len(),"graphic_states":self.graphic_states.len(),"fonts":self.doc_fonts.len()}),
+        );
         #[cfg(feature = "memory-profile")]
-        memory_checkpoint("history_before_attach", self.history.memory_profile());
+        memory_checkpoint(
+            "history_before_attach",
+            serde_json::json!({"nodes":self.history.len()}),
+        );
+        let document = ir::ParserIrDocument::new(
+            pages,
+            ir_page_objects,
+            std::mem::take(&mut self.graphic_states),
+            std::mem::take(&mut self.doc_fonts),
+            std::mem::take(&mut self.curve_ctm_pool),
+            std::mem::take(&mut self.graphic_ops),
+            std::mem::take(&mut self.clips),
+        );
         Ok((
-            root,
-            std::mem::take(&mut self.table),
-            std::mem::take(&mut self.history),
+            document,
             std::mem::take(&mut self.valid_text),
             page_objects,
         ))
     }
 
-    fn history_push(&mut self, s: &mut Snapshot, op: &str, arg: ir::HistoryArg, replace: bool) {
-        let version = if replace { s.next.max(1) } else { 0 };
-        let key = replace.then(|| op.to_string());
-        let idx = self.history.push(ir::HistoryNode {
-            parent: s.tail,
-            op: op.into(),
-            arg,
-            replace_key: key,
-            version,
-            length: s.count + 1,
-        });
-        s.tail = Some(idx);
-        s.count += 1;
-        if replace {
-            s.latest.retain(|(k, _)| k != op);
-            s.latest.push((op.into(), version));
-            s.next = version + 1
+    fn intern_graphic_op(
+        &mut self,
+        parent: Option<ir::GraphicOpId>,
+        op: ir::GraphicOp,
+    ) -> ir::GraphicOpId {
+        use std::hash::{Hash, Hasher};
+        fn hash_op(parent: Option<ir::GraphicOpId>, op: &ir::GraphicOp) -> u64 {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            parent.hash(&mut h);
+            std::mem::discriminant(op).hash(&mut h);
+            match op {
+                ir::GraphicOp::LineWidth(v)
+                | ir::GraphicOp::Flatness(v)
+                | ir::GraphicOp::MiterLimit(v)
+                | ir::GraphicOp::FillGray(v)
+                | ir::GraphicOp::StrokeGray(v) => ir::norm_f64_bits(*v).hash(&mut h),
+                ir::GraphicOp::LineCap(v) | ir::GraphicOp::LineJoin(v) => v.hash(&mut h),
+                ir::GraphicOp::LineDash { array, phase } => {
+                    array.len().hash(&mut h);
+                    for v in array {
+                        ir::norm_f64_bits(*v).hash(&mut h);
+                    }
+                    ir::norm_f64_bits(*phase).hash(&mut h);
+                }
+                ir::GraphicOp::RenderingIntent(s)
+                | ir::GraphicOp::FillColorSpace(s)
+                | ir::GraphicOp::StrokeColorSpace(s)
+                | ir::GraphicOp::Passthrough(s) => s.hash(&mut h),
+                ir::GraphicOp::FillRgb { r, g, b } | ir::GraphicOp::StrokeRgb { r, g, b } => {
+                    ir::norm_f64_bits(*r).hash(&mut h);
+                    ir::norm_f64_bits(*g).hash(&mut h);
+                    ir::norm_f64_bits(*b).hash(&mut h);
+                }
+                ir::GraphicOp::FillCmyk { c, m, y, k }
+                | ir::GraphicOp::StrokeCmyk { c, m, y, k } => {
+                    ir::norm_f64_bits(*c).hash(&mut h);
+                    ir::norm_f64_bits(*m).hash(&mut h);
+                    ir::norm_f64_bits(*y).hash(&mut h);
+                    ir::norm_f64_bits(*k).hash(&mut h);
+                }
+                ir::GraphicOp::FillSc(args)
+                | ir::GraphicOp::StrokeSc(args)
+                | ir::GraphicOp::FillScn(args)
+                | ir::GraphicOp::StrokeScn(args) => {
+                    args.len().hash(&mut h);
+                    for arg in args {
+                        match arg {
+                            ir::ColorArg::Number(v) => {
+                                0u8.hash(&mut h);
+                                ir::norm_f64_bits(*v).hash(&mut h);
+                            }
+                            ir::ColorArg::Name(n) => {
+                                1u8.hash(&mut h);
+                                n.hash(&mut h);
+                            }
+                        }
+                    }
+                }
+                ir::GraphicOp::ExtGState { name, ctm } => {
+                    name.hash(&mut h);
+                    ir::matrix_bits(*ctm).hash(&mut h);
+                }
+                ir::GraphicOp::TextRenderingMode(m) => m.hash(&mut h),
+            }
+            h.finish()
         }
+        let hash = hash_op(parent, &op);
+        if let Some(bucket) = self.op_intern.get(&hash) {
+            for &id in bucket {
+                let node = self.graphic_ops.get(id);
+                if node.parent == parent && node.op == op {
+                    return id;
+                }
+            }
+        }
+        let id = self.graphic_ops.push(ir::GraphicOpNode { parent, op });
+        self.op_intern.entry(hash).or_default().push(id);
+        id
     }
+
+    fn push_graphic_op(&mut self, s: &mut Snapshot, op: ir::GraphicOp) {
+        const PRUNE_WINDOW: usize = 256;
+        if matches!(op, ir::GraphicOp::ExtGState { .. }) {
+            s.has_ctm_aware = true;
+        }
+        if let Some(key) = ir::graphic_op_replace_key(&op) {
+            let mut cur = s.tail;
+            let mut skipped = Vec::new();
+            let mut found_before = None;
+            let mut matched_exact_tail = false;
+            for depth in 0..=PRUNE_WINDOW {
+                let Some(id) = cur else {
+                    break;
+                };
+                let node = self.graphic_ops.get(id);
+                if ir::graphic_op_replace_key(&node.op).as_ref() == Some(&key) {
+                    if depth == 0 && node.op == op {
+                        matched_exact_tail = true;
+                    } else {
+                        found_before = Some(node.parent);
+                    }
+                    break;
+                }
+                skipped.push(node.op.clone());
+                cur = node.parent;
+            }
+            if matched_exact_tail {
+                return;
+            }
+            if let Some(mut rebuilt) = found_before {
+                for kept in skipped.into_iter().rev() {
+                    rebuilt = Some(self.intern_graphic_op(rebuilt, kept));
+                }
+                s.tail = Some(self.intern_graphic_op(rebuilt, op));
+                return;
+            }
+        }
+        s.tail = Some(self.intern_graphic_op(s.tail, op));
+    }
+
+    fn parse_graphic_op(&self, op: &str, args: &[Token], ctm: Matrix) -> Result<ir::GraphicOp> {
+        let passthrough = || {
+            let text = if op == "d" {
+                let a = if let Token::Array(v) = &args[0] {
+                    format!(
+                        "[{}]",
+                        v.iter()
+                            .map(Token::python_str)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    )
+                } else {
+                    args[0].pdf()
+                };
+                format!("{a} {} d", args[1].python_str())
+            } else {
+                format!(
+                    "{} {op}",
+                    args.iter().map(Token::pdf).collect::<Vec<_>>().join(" ")
+                )
+            };
+            ir::GraphicOp::Passthrough(text)
+        };
+        let nums = || args.iter().map(Token::number).collect::<Result<Vec<_>>>();
+        Ok(match op {
+            "w" => match args[0].number() {
+                Ok(v) => ir::GraphicOp::LineWidth(v),
+                Err(_) => passthrough(),
+            },
+            "i" => match args[0].number() {
+                Ok(v) => ir::GraphicOp::Flatness(v),
+                Err(_) => passthrough(),
+            },
+            "J" => match args[0] {
+                Token::Int(v) => ir::GraphicOp::LineCap(v),
+                _ => passthrough(),
+            },
+            "j" => match args[0] {
+                Token::Int(v) => ir::GraphicOp::LineJoin(v),
+                _ => passthrough(),
+            },
+            "M" => match args[0].number() {
+                Ok(v) => ir::GraphicOp::MiterLimit(v),
+                Err(_) => passthrough(),
+            },
+            "d" => match (&args[0], args[1].number()) {
+                (Token::Array(arr), Ok(phase)) => {
+                    let parsed: Result<Vec<f64>> = arr.iter().map(Token::number).collect();
+                    match parsed {
+                        Ok(array) => ir::GraphicOp::LineDash { array, phase },
+                        Err(_) => passthrough(),
+                    }
+                }
+                _ => passthrough(),
+            },
+            "ri" => match args[0].name() {
+                Ok(n) => ir::GraphicOp::RenderingIntent(tokens::decode_name(n)),
+                Err(_) => passthrough(),
+            },
+            "cs" => match args[0].name() {
+                Ok(n) => ir::GraphicOp::FillColorSpace(tokens::decode_name(n)),
+                Err(_) => passthrough(),
+            },
+            "CS" => match args[0].name() {
+                Ok(n) => ir::GraphicOp::StrokeColorSpace(tokens::decode_name(n)),
+                Err(_) => passthrough(),
+            },
+            "g" => match args.first().and_then(|t| t.number().ok()) {
+                Some(v) if args.len() == 1 => ir::GraphicOp::FillGray(v),
+                _ => passthrough(),
+            },
+            "G" => match args.first().and_then(|t| t.number().ok()) {
+                Some(v) if args.len() == 1 => ir::GraphicOp::StrokeGray(v),
+                _ => passthrough(),
+            },
+            "rg" => match nums() {
+                Ok(v) if v.len() == 3 => ir::GraphicOp::FillRgb {
+                    r: v[0],
+                    g: v[1],
+                    b: v[2],
+                },
+                _ => passthrough(),
+            },
+            "RG" => match nums() {
+                Ok(v) if v.len() == 3 => ir::GraphicOp::StrokeRgb {
+                    r: v[0],
+                    g: v[1],
+                    b: v[2],
+                },
+                _ => passthrough(),
+            },
+            "k" => match nums() {
+                Ok(v) if v.len() == 4 => ir::GraphicOp::FillCmyk {
+                    c: v[0],
+                    m: v[1],
+                    y: v[2],
+                    k: v[3],
+                },
+                _ => passthrough(),
+            },
+            "K" => match nums() {
+                Ok(v) if v.len() == 4 => ir::GraphicOp::StrokeCmyk {
+                    c: v[0],
+                    m: v[1],
+                    y: v[2],
+                    k: v[3],
+                },
+                _ => passthrough(),
+            },
+            "sc" | "SC" | "scn" | "SCN" => {
+                let mut parsed = Vec::with_capacity(args.len());
+                let mut ok = true;
+                for t in args {
+                    match t {
+                        Token::Int(n) => parsed.push(ir::ColorArg::Number(*n as f64)),
+                        Token::Real(v) => parsed.push(ir::ColorArg::Number(*v)),
+                        Token::Name(n) => parsed.push(ir::ColorArg::Name(tokens::decode_name(n))),
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    passthrough()
+                } else {
+                    match op {
+                        "sc" => ir::GraphicOp::FillSc(parsed),
+                        "SC" => ir::GraphicOp::StrokeSc(parsed),
+                        "scn" => ir::GraphicOp::FillScn(parsed),
+                        _ => ir::GraphicOp::StrokeScn(parsed),
+                    }
+                }
+            }
+            "gs" => match args[0].name() {
+                Ok(n) => ir::GraphicOp::ExtGState {
+                    name: tokens::decode_name(n),
+                    ctm: to_pdf_matrix(ctm),
+                },
+                Err(_) => passthrough(),
+            },
+            _ => passthrough(),
+        })
+    }
+
     fn scope(
         &mut self,
         data: &[u8],
@@ -1013,24 +1325,23 @@ impl Parser {
         expansion: &mut expansion::Expansion,
         depth: usize,
         source: Option<(usize, ObjectId)>,
-    ) -> Result<String> {
+    ) -> Result<()> {
         // Validate the complete stream before execution, preserving tokenizer
         // failure precedence, without keeping every operation beside the IR.
-        let inner = if depth == 0 {
-            let inner = base_inner(data)?;
+        if depth == 0 {
+            let mut check_lexer = Lexer::new(data);
+            while check_lexer.operation()?.is_some() {}
             expansion.enter_program(0, data.len(), None)?;
-            inner
         } else {
             let key = source.map_or(0, |(key, _)| key);
             expansion.validate_entered_program(key, data)?;
-            String::new() // Child return strings are discarded; only validation is observed.
         };
         let mut lexer = Lexer::new(data);
         let mut args_stack = Vec::new();
-        let mut stack = Vec::new();
+        let mut stack: Vec<(State, Snapshot, Option<std::rc::Rc<PendingClipNode>>)> = Vec::new();
         let mut snap = Snapshot::default();
-        let mut clips: Option<std::sync::Arc<ClipList>> = None;
-        let mut path = Vec::<Segment>::new();
+        let mut clip: Option<std::rc::Rc<PendingClipNode>> = None;
+        let mut path = Vec::<ir::PathOp>::new();
         let mut primitive = None;
         let mut pending = None;
         let mut buffered = Vec::new();
@@ -1047,15 +1358,17 @@ impl Parser {
             };
             let nums = || args.iter().map(Token::number).collect::<Result<Vec<_>>>();
             match op {
-                "q" => stack.push((state.clone(), snap.clone(), clips.clone())),
+                "q" => stack.push((state.clone(), snap, clip.clone())),
                 "Q" => {
                     if let Some((st, ss, cc)) = stack.pop() {
                         state = st;
                         snap = ss;
-                        clips = cc
+                        clip = cc
                     } else {
                         snap = Snapshot::default();
-                        clips = None
+                        clip = None;
+                        state.clip_bbox = None;
+                        state.has_clip = false;
                     }
                 }
                 "cm" => state.ctm = mul(nums()?.try_into().unwrap(), state.ctm),
@@ -1071,9 +1384,9 @@ impl Parser {
                     state.tm = ID;
                     state.line = [0.; 2];
                     if clip_text {
-                        state.text_clip = Some(std::sync::Arc::new(TextClip {
+                        state.text_clip = Some(std::sync::Arc::new(ir::TextClip {
                             ops: text_ops.join(" "),
-                            ctm: clip_ctm,
+                            ctm: to_pdf_matrix(clip_ctm),
                         }))
                     }
                 }
@@ -1141,38 +1454,107 @@ impl Parser {
                         &mut fonts,
                         xid,
                         &snap,
-                        clips.as_deref(),
                         &mut buffered,
                     )?;
                     self.advance(&mut state, &seq, &mut fonts)?;
                 }
                 "w" | "i" | "J" | "j" | "M" | "ri" | "gs" | "cs" | "CS" | "g" | "G" | "rg"
                 | "RG" | "k" | "K" | "sc" | "SC" | "scn" | "SCN" | "d" => {
-                    let text = if op == "d" {
-                        let a = if let Token::Array(v) = &args[0] {
-                            format!(
-                                "[{}]",
-                                v.iter()
-                                    .map(Token::python_str)
-                                    .collect::<Vec<_>>()
-                                    .join(" ")
-                            )
-                        } else {
-                            args[0].pdf()
-                        };
-                        format!("{a} {}", args[1].python_str())
-                    } else {
-                        args.iter().map(Token::pdf).collect::<Vec<_>>().join(" ")
-                    };
-                    let arg = if op == "gs" {
-                        ir::HistoryArg::CtmAware {
-                            value: text,
-                            ctm: PythonValue::Tuple(py_matrix(state.ctm)),
+                    match op {
+                        "gs" => {
+                            if let Some(name) = args.first().and_then(|t| t.name().ok()) {
+                                ocr_signals::apply_gs_alpha(
+                                    &self.pdf,
+                                    resources,
+                                    self.root_resources.as_ref(),
+                                    name,
+                                    &mut state.ca,
+                                    &mut state.ca_stroke,
+                                );
+                            }
                         }
-                    } else {
-                        ir::HistoryArg::Text(text)
-                    };
-                    self.history_push(&mut snap, op, arg, op != "gs")
+                        "cs" => {
+                            if let Some(name) = args.first().and_then(|t| t.name().ok()) {
+                                let cs = ocr_signals::resolve_colorspace(
+                                    &self.pdf,
+                                    resources,
+                                    self.root_resources.as_ref(),
+                                    name,
+                                );
+                                state.fill_color = ocr_signals::ColorVal::default_for(&cs);
+                                state.fill_cs = cs;
+                            }
+                        }
+                        "CS" => {
+                            if let Some(name) = args.first().and_then(|t| t.name().ok()) {
+                                let cs = ocr_signals::resolve_colorspace(
+                                    &self.pdf,
+                                    resources,
+                                    self.root_resources.as_ref(),
+                                    name,
+                                );
+                                state.stroke_color = ocr_signals::ColorVal::default_for(&cs);
+                                state.stroke_cs = cs;
+                            }
+                        }
+                        "g" => {
+                            if args.len() == 1
+                                && let Some(v) = args.first().and_then(|t| t.number().ok())
+                            {
+                                state.fill_cs = ocr_signals::ColorSpaceKind::Gray;
+                                state.fill_color = ocr_signals::ColorVal::Gray(v);
+                            }
+                        }
+                        "G" => {
+                            if args.len() == 1
+                                && let Some(v) = args.first().and_then(|t| t.number().ok())
+                            {
+                                state.stroke_cs = ocr_signals::ColorSpaceKind::Gray;
+                                state.stroke_color = ocr_signals::ColorVal::Gray(v);
+                            }
+                        }
+                        "rg" => {
+                            if let Ok(v) = nums() && v.len() >= 3 {
+                                state.fill_cs = ocr_signals::ColorSpaceKind::Rgb;
+                                state.fill_color = ocr_signals::ColorVal::Rgb(v[0], v[1], v[2]);
+                            }
+                        }
+                        "RG" => {
+                            if let Ok(v) = nums() && v.len() >= 3 {
+                                state.stroke_cs = ocr_signals::ColorSpaceKind::Rgb;
+                                state.stroke_color = ocr_signals::ColorVal::Rgb(v[0], v[1], v[2]);
+                            }
+                        }
+                        "k" => {
+                            if let Ok(v) = nums() && v.len() >= 4 {
+                                state.fill_cs = ocr_signals::ColorSpaceKind::Cmyk;
+                                state.fill_color =
+                                    ocr_signals::ColorVal::Cmyk(v[0], v[1], v[2], v[3]);
+                            }
+                        }
+                        "K" => {
+                            if let Ok(v) = nums() && v.len() >= 4 {
+                                state.stroke_cs = ocr_signals::ColorSpaceKind::Cmyk;
+                                state.stroke_color =
+                                    ocr_signals::ColorVal::Cmyk(v[0], v[1], v[2], v[3]);
+                            }
+                        }
+                        "sc" | "scn" => {
+                            let vals: Vec<f64> =
+                                args.iter().filter_map(|t| t.number().ok()).collect();
+                            state.fill_color =
+                                ocr_signals::ColorVal::from_sc_args(&state.fill_cs, &vals);
+                        }
+                        "SC" | "SCN" => {
+                            let vals: Vec<f64> =
+                                args.iter().filter_map(|t| t.number().ok()).collect();
+                            state.stroke_color =
+                                ocr_signals::ColorVal::from_sc_args(&state.stroke_cs, &vals);
+                        }
+                        _ => {}
+                    }
+                    let graphic_op = self.parse_graphic_op(op, &args, state.ctm)?;
+                    self.push_graphic_op(&mut snap, graphic_op);
                 }
                 "m" | "l" | "c" | "v" | "y" | "re" => {
                     let Ok(v) = nums() else { continue };
@@ -1183,71 +1565,89 @@ impl Parser {
                             None
                         };
                         let (x, y, w, h) = (v[0], v[1], v[2], v[3]);
-                        for (o, c) in [
-                            ("m", vec![x, y]),
-                            ("l", vec![x + w, y]),
-                            ("l", vec![x + w, y + h]),
-                            ("l", vec![x, y + h]),
-                            ("h", vec![]),
-                        ] {
-                            path.push(Segment {
-                                op: o.into(),
-                                coords: c,
-                            })
-                        }
+                        path.push(ir::PathOp::MoveTo(ir::Point2D { x, y }));
+                        path.push(ir::PathOp::LineTo(ir::Point2D { x: x + w, y }));
+                        path.push(ir::PathOp::LineTo(ir::Point2D { x: x + w, y: y + h }));
+                        path.push(ir::PathOp::LineTo(ir::Point2D { x, y: y + h }));
+                        path.push(ir::PathOp::ClosePath);
                     } else {
                         if op != "m" || !path.is_empty() {
                             primitive = None
                         }
-                        path.push(Segment {
-                            op: op.into(),
-                            coords: v,
-                        })
+                        match op {
+                            "m" => path.push(ir::PathOp::MoveTo(ir::Point2D { x: v[0], y: v[1] })),
+                            "l" => path.push(ir::PathOp::LineTo(ir::Point2D { x: v[0], y: v[1] })),
+                            "c" => path.push(ir::PathOp::CurveTo {
+                                c1: ir::Point2D { x: v[0], y: v[1] },
+                                c2: ir::Point2D { x: v[2], y: v[3] },
+                                to: ir::Point2D { x: v[4], y: v[5] },
+                            }),
+                            "v" => path.push(ir::PathOp::CurveToV {
+                                c2: ir::Point2D { x: v[0], y: v[1] },
+                                to: ir::Point2D { x: v[2], y: v[3] },
+                            }),
+                            "y" => path.push(ir::PathOp::CurveToY {
+                                c1: ir::Point2D { x: v[0], y: v[1] },
+                                to: ir::Point2D { x: v[2], y: v[3] },
+                            }),
+                            _ => unreachable!(),
+                        }
                     }
                 }
                 "h" => {
                     primitive = None;
-                    path.push(Segment {
-                        op: "h".into(),
-                        coords: vec![],
-                    })
+                    path.push(ir::PathOp::ClosePath);
                 }
                 "W" | "W*" => pending = Some(op == "W*"),
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" => {
                     if ["s", "b", "b*"].contains(&op) {
-                        path.push(Segment {
-                            op: "h".into(),
-                            coords: vec![],
-                        })
+                        path.push(ir::PathOp::ClosePath);
                     }
                     if !path.is_empty() {
-                        let path: std::sync::Arc<[Segment]> =
-                            std::mem::take(&mut path).into();
+                        let taken_path = std::mem::take(&mut path);
                         if let Some(evenodd) = pending.take() {
-                            clips = Some(std::sync::Arc::new(ClipList {
-                                parent: clips,
-                                clip: std::sync::Arc::new(Clip {
-                                    path: std::sync::Arc::clone(&path),
-                                    ctm: state.ctm,
-                                    evenodd,
-                                }),
-                                formatted: std::sync::Mutex::new(None),
-                                #[cfg(test)]
-                                format_misses: std::sync::atomic::AtomicUsize::new(0),
+                            state.has_clip = true;
+                            let clip_new =
+                                path_bounds(state.ctm, &taken_path).unwrap_or([0.0; 4]);
+                            state.clip_bbox = Some(match state.clip_bbox {
+                                Some(prev) => ocr_signals::intersect_boxes(prev, clip_new),
+                                None => clip_new,
+                            });
+                            clip = Some(std::rc::Rc::new(PendingClipNode {
+                                parent: clip,
+                                path: taken_path.clone(),
+                                ctm: to_pdf_matrix(state.ctm),
+                                evenodd,
+                                materialized: std::cell::Cell::new(None),
                             }));
                         }
-                        if op != "n" && path[0].op == "m" {
+                        if op != "n" && matches!(taken_path[0], ir::PathOp::MoveTo(_)) {
                             let order = self.order();
+                            let is_fill = !["S", "s"].contains(&op);
+                            if is_fill {
+                                if let Some(raw_box) = path_bounds(state.ctm, &taken_path) {
+                                    self.ocr_tracker.record_fill_path(
+                                        raw_box,
+                                        state.ca,
+                                        &state.fill_color,
+                                        state.clip_bbox,
+                                        state.has_clip,
+                                        state.graphic_clip,
+                                        order,
+                                    );
+                                }
+                            }
+                            let clip_id = self.materialize_clip(clip.as_ref());
                             buffered.push(projection::Buffered::Curve {
-                                path,
+                                path: taken_path,
                                 primitive: primitive.clone(),
                                 ctm: state.ctm,
                                 xid,
                                 order,
-                                snap: snap.clone(),
-                                clips: clips.clone(),
+                                snap,
+                                clip_id,
                                 stroke: ["S", "s", "B", "B*", "b", "b*"].contains(&op),
-                                fill: !["S", "s"].contains(&op),
+                                fill: is_fill,
                                 evenodd: op.ends_with('*'),
                             })
                         }
@@ -1256,22 +1656,36 @@ impl Parser {
                 }
                 "sh" => {
                     let order = self.order();
+                    self.ocr_tracker.record_shading(
+                        state.ca,
+                        state.clip_bbox,
+                        state.has_clip,
+                        state.graphic_clip,
+                        order,
+                    );
+                    let name = args[0]
+                        .name()
+                        .map(tokens::decode_name)
+                        .unwrap_or_else(|_| args[0].pdf());
+                    let clip_id = self.materialize_clip(clip.as_ref());
                     buffered.push(projection::Buffered::Shading {
-                        name: args[0].pdf(),
+                        name,
                         ctm: state.ctm,
                         xid,
                         order,
-                        snap: snap.clone(),
-                        clips: clips.clone(),
+                        snap,
+                        clip_id,
                     })
                 }
                 "Do" => {
-                    let name = args[0].name()?.to_string();
+                    let raw_name = args[0].name()?;
+                    let name = tokens::decode_name(raw_name);
+                    let raw_bytes = tokens::decode_name_bytes(raw_name);
                     let xo = dict(&self.pdf, resources)
                         .ok()
                         .and_then(|r| r.get(b"XObject").ok())
                         .and_then(|o| dict(&self.pdf, o).ok())
-                        .and_then(|d| d.get(name.as_bytes()).ok())
+                        .and_then(|d| d.get(&raw_bytes).ok())
                         .cloned();
                     if let Some(o) = xo {
                         let id = if let Object::Reference(i) = o {
@@ -1289,7 +1703,14 @@ impl Parser {
                             .map(|b| String::from_utf8_lossy(b).to_string())
                             .unwrap_or_default();
                         if subtype == "Image" {
-                            self.charge_clip_output(clips.as_deref(), expansion, id)?;
+                            let is_mask = d
+                                .get(b"ImageMask")
+                                .ok()
+                                .and_then(|v| resolve(&self.pdf, v).ok())
+                                .and_then(|v| v.as_bool().ok())
+                                .unwrap_or(false);
+                            let clip_id = self.materialize_clip(clip.as_ref());
+                            self.charge_clip_output(clip_id, expansion, id)?;
                             if let Some(clip) = state.text_clip.as_deref() {
                                 expansion.text_clip(
                                     std::ptr::from_ref(clip) as usize,
@@ -1297,26 +1718,26 @@ impl Parser {
                                     id,
                                 )?;
                             }
-                            let extra = state.text_clip.as_deref().map(|clip| {
-                                format!(
-                                    "{} cm {} {} cm",
-                                    cm(mul(clip.ctm, inv(state.ctm))),
-                                    clip.ops,
-                                    cm(mul(state.ctm, inv(clip.ctm)))
-                                )
-                            });
                             self.form(
                                 state.ctm,
                                 xid,
-                                id.map(|x| x.0 as i64).unwrap_or(-1),
-                                "image",
                                 &name,
                                 [0., 0., 1., 1.],
                                 ID,
                                 &snap,
-                                clips.as_deref(),
-                                extra,
-                            )?
+                                clip_id,
+                                state.text_clip.as_deref().cloned(),
+                                None,
+                            )?;
+                            self.ocr_tracker.record_image(
+                                state.ctm,
+                                is_mask,
+                                state.ca,
+                                state.clip_bbox,
+                                state.has_clip,
+                                state.graphic_clip,
+                                self.render,
+                            )
                         } else if subtype == "Form" {
                             if let Some(id) = id {
                                 if depth >= 64 || !active.insert(id) {
@@ -1353,24 +1774,24 @@ impl Parser {
                                     _ => std::rc::Rc::new(Vec::new()),
                                 };
                                 expansion.enter_program(target, data.len(), Some(id))?;
-                                self.charge_clip_output(clips.as_deref(), expansion, Some(id))?;
-                                for (_, edge) in &self.available_fonts {
-                                    expansion.font_edge(font_edge_identity(edge), Some(id))?;
+                                let clip_id = self.materialize_clip(clip.as_ref());
+                                self.charge_clip_output(clip_id, expansion, Some(id))?;
+                                for (_, font_id) in &self.available_fonts {
+                                    expansion.font_edge(font_id.0, Some(id))?;
                                 }
+                                self.xinc += 1;
+                                let child_id = self.xinc;
                                 self.form(
                                     state.ctm,
                                     xid,
-                                    id.0 as i64,
-                                    "form",
                                     &name,
                                     bbox,
                                     matrix,
                                     &snap,
-                                    clips.as_deref(),
+                                    clip_id,
                                     None,
+                                    Some(ir::XobjId(child_id as u32)),
                                 )?;
-                                self.xinc += 1;
-                                let child_id = self.xinc;
                                 let combined = mul(matrix, state.ctm);
                                 let b = bounds(
                                     [
@@ -1383,21 +1804,16 @@ impl Parser {
                                     .map(|p| pt(combined, p)),
                                 );
                                 let slot = self.xobjects.len();
-                                let parent_available: Vec<_> = self
-                                    .available_fonts
-                                    .iter()
-                                    .map(|(name, edge)| (name.clone(), edge.share()))
-                                    .collect();
-                                let mut obj = ir::DataPdfXobject {
-                                    r#box: Some(box_edge(b)),
-                                    xobj_id: Some(child_id),
-                                    xref_id: Some(id.0 as i64),
-                                    ..Default::default()
-                                };
-                                obj.pdf_font = self.inherited_font_edges(&fonts, xslot);
+                                let parent_available = self.available_fonts.clone();
+                                let obj = ir::ParserFormXobject::new(
+                                    ir::XobjId(child_id as u32),
+                                    ir::XrefId(id.0),
+                                    None,
+                                    self.inherited_font_edges(&fonts, xslot),
+                                    Some(to_bbox(b)),
+                                );
                                 self.xobjects.push(obj);
                                 self.scope_path.push(name.clone());
-                                self.xobject_paths.push(self.scope_path.clone());
                                 self.font_names.push(
                                     self.available_fonts
                                         .iter()
@@ -1406,12 +1822,32 @@ impl Parser {
                                 );
                                 let child_fonts = self.fonts(&res)?;
                                 self.install_fonts(&child_fonts, Some(slot), false)?;
+                                let next_graphic_clip = if b.iter().all(|v| v.is_finite())
+                                    && b[2] > b[0]
+                                    && b[3] > b[1]
+                                {
+                                    Some(match state.graphic_clip {
+                                        Some(prev) => ocr_signals::intersect_boxes(prev, b),
+                                        None => b,
+                                    })
+                                } else {
+                                    state.graphic_clip
+                                };
                                 self.scope(
                                     &data,
                                     &res,
                                     child_fonts,
                                     State {
                                         ctm: combined,
+                                        ca: state.ca,
+                                        ca_stroke: state.ca_stroke,
+                                        fill_cs: state.fill_cs.clone(),
+                                        fill_color: state.fill_color.clone(),
+                                        stroke_cs: state.stroke_cs.clone(),
+                                        stroke_color: state.stroke_color.clone(),
+                                        clip_bbox: state.clip_bbox,
+                                        has_clip: state.has_clip,
+                                        graphic_clip: next_graphic_clip,
                                         ..Default::default()
                                     },
                                     child_id,
@@ -1424,27 +1860,23 @@ impl Parser {
                                 self.available_fonts = parent_available;
                                 let [a, b, c, d, e, f] = combined;
                                 let det = a * d - b * c;
-                                let end = if det == 0. {
-                                    " ".into()
+                                let inv_ctm = if det == 0. {
+                                    None
                                 } else {
                                     let ia = d / det;
                                     let ib = -b / det;
                                     let ic = -c / det;
                                     let id = a / det;
-                                    format!(
-                                        "{} cm ",
-                                        cm([
-                                            ia,
-                                            ib,
-                                            ic,
-                                            id,
-                                            -(e * ia + f * ic),
-                                            -(e * ib + f * id)
-                                        ])
-                                    )
+                                    Some(to_pdf_matrix([
+                                        ia,
+                                        ib,
+                                        ic,
+                                        id,
+                                        -(e * ia + f * ic),
+                                        -(e * ib + f * id),
+                                    ]))
                                 };
-                                self.xobjects[slot].base_operations = Some(self.base(&end)?);
-                                self.end_operations.insert(self.scope_path.clone(), end);
+                                self.xobjects[slot].set_inverse_ctm(inv_ctm);
                                 self.scope_path.pop();
                                 self.xinc += 1;
                                 active.remove(&id);
@@ -1454,15 +1886,30 @@ impl Parser {
                 }
                 "INLINE_IMAGE" => {
                     if let Token::Inline(params, data) = &args[0] {
-                        self.charge_clip_output(clips.as_deref(), expansion, None)?;
+                        let clip_id = self.materialize_clip(clip.as_ref());
+                        self.charge_clip_output(clip_id, expansion, None)?;
                         self.inline_image(
                             state.ctm,
                             xid,
                             &snap,
-                            clips.as_deref(),
+                            clip_id,
                             params,
                             data,
-                        )?
+                        )?;
+                        let is_mask = params.iter().any(|(k, v)| {
+                            let key = tokens::decode_name(k);
+                            (key == "IM" || key == "ImageMask")
+                                && matches!(v, Token::Word(w) if w == "true")
+                        });
+                        self.ocr_tracker.record_image(
+                            state.ctm,
+                            is_mask,
+                            state.ca,
+                            state.clip_bbox,
+                            state.has_clip,
+                            state.graphic_clip,
+                            self.render,
+                        );
                     }
                 }
                 "MP" | "DP" | "BMC" | "BDC" | "EMC" | "BX" | "EX" => {}
@@ -1473,7 +1920,7 @@ impl Parser {
             }
         }
         self.flush(&mut buffered, expansion)?;
-        Ok(inner)
+        Ok(())
     }
 }
 pub fn python_float_str(value: f64) -> String {
@@ -1516,56 +1963,305 @@ fn serialize_op(op: &str, args: &[Token]) -> String {
         )
     }
 }
-fn base_inner(data: &[u8]) -> Result<String> {
-    let mut lexer = Lexer::new(data);
-    let mut out = String::new();
-    let mut first = true;
-    while let Some(o) = lexer.operation()? {
-        let op = o.op.as_str();
-        if [
-            "m", "l", "c", "v", "y", "re", "h", "S", "s", "f", "f*", "F", "B", "B*", "b", "b*",
-            "n", "Do",
-        ]
-        .contains(&op)
-            || op.starts_with('T')
-            || ["\"", "'", "EI", "MP", "DP", "BMC", "BDC"].contains(&op)
-        {
-            continue;
-        }
-        if o.args.is_empty() && ["BI", "ID", "EMC", "INLINE_IMAGE"].contains(&op) {
-            continue;
-        }
-        if op == "d" && o.args.len() != 2 {
-            continue;
-        }
-        if !first {
-            out.push(' ');
-        }
-        first = false;
-        out.push_str(&serialize_op(op, &o.args).replace('\'', ""));
-    }
-    Ok(out)
-}
-fn base85(data: &[u8]) -> String {
-    const A: &[u8] =
-        b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
-    let mut out = String::new();
-    for ch in data.chunks(4) {
-        let mut b = [0u8; 4];
-        b[..ch.len()].copy_from_slice(ch);
-        let mut n = u32::from_be_bytes(b) as u64;
-        let mut s = [0u8; 5];
-        for x in s.iter_mut().rev() {
-            *x = A[(n % 85) as usize];
-            n /= 85
-        }
-        out.push_str(std::str::from_utf8(&s[..ch.len() + 1]).unwrap())
-    }
-    out
-}
+
+
 
 #[cfg(test)]
-mod panic_boundary_tests;
+mod case3_s4_tests {
+    use super::*;
+    use lopdf::{Dictionary, Object, Stream, dictionary};
 
-#[cfg(test)]
-mod resource_decode_tests;
+    fn minimal_case3_pdf() -> Pdf {
+        let mut pdf = Pdf::with_version("1.4");
+        let font_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        }));
+        let resources = dictionary! {
+            "Font" => dictionary! {
+                "F1" => font_id,
+            },
+        };
+        let stream_bytes = b"q 0 0 0 rg BT /F1 12 Tf 1 0 0 1 50 50 Tm (A) Tj ET Q\n\
+            q 1 1 1 rg 45 45 30 30 re f Q\n\
+            q 0 0 0 rg BT /F1 12 Tf 1 0 0 1 50 50 Tm (B) Tj ET Q\n"
+            .to_vec();
+        let content_id = pdf.add_object(Stream::new(Dictionary::new(), stream_bytes));
+        let pages_id = pdf.new_object_id();
+        let page_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => resources,
+            "Contents" => content_id,
+        }));
+        pdf.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => vec![page_id.into()],
+            }),
+        );
+        let catalog_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        }));
+        pdf.trailer.set("Root", catalog_id);
+        pdf
+    }
+
+    #[test]
+    fn s4_fill_path_records_case3_candidates_even_when_graphic_ir_disabled() {
+        let parsed = parse_loaded(
+            minimal_case3_pdf(),
+            Config {
+                enable_graphic_element_process: false,
+                ..Default::default()
+            },
+            &mut NoObserver,
+        )
+        .unwrap();
+        assert_eq!(parsed.document.pages()[0].case3_candidates().as_slice(), &[0]);
+    }
+
+    #[test]
+    fn lazy_clip_pool_skips_unreferenced_temporary_clips() {
+        let mut pdf = Pdf::with_version("1.4");
+        let stream_bytes = b"q 0 0 10 10 re W n Q\n\
+            q 0 0 20 20 re W n 5 5 10 10 re f Q\n"
+            .to_vec();
+        let content_id = pdf.add_object(Stream::new(Dictionary::new(), stream_bytes));
+        let pages_id = pdf.new_object_id();
+        let page_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => dictionary! {},
+            "Contents" => content_id,
+        }));
+        pdf.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => vec![page_id.into()],
+            }),
+        );
+        let catalog_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        }));
+        pdf.trailer.set("Root", catalog_id);
+
+        let parsed = parse_loaded(pdf, Config::default(), &mut NoObserver).unwrap();
+        assert_eq!(parsed.document.clips().len(), 1);
+    }
+
+    #[test]
+    fn non_font_pdf_names_decode_into_ir_and_match_lopdf_xobject_keys() {
+        let mut pdf = Pdf::with_version("1.7");
+        let font_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        }));
+        let form_font_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        }));
+        let gs_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "ExtGState",
+            "ca" => 0.5,
+        }));
+        let sh_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "ShadingType" => 2,
+            "ColorSpace" => "DeviceRGB",
+            "Coords" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            "Function" => dictionary! {
+                "FunctionType" => 2,
+                "Domain" => vec![0.into(), 1.into()],
+                "C0" => vec![0.into(), 0.into(), 0.into()],
+                "C1" => vec![1.into(), 1.into(), 1.into()],
+                "N" => 1,
+            },
+        }));
+        let form_stream = pdf.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 50.into(), 50.into()],
+                "Resources" => dictionary! {
+                    "Font" => dictionary! {
+                        "F Form" => form_font_id,
+                    },
+                },
+            },
+            b"BT /F#20Form 10 Tf 1 0 0 1 5 5 Tm (X) Tj ET".to_vec(),
+        ));
+        let img_stream = pdf.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1,
+                "Height" => 1,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0xff],
+        ));
+        let stream_bytes = b"\
+            q /Relative#20Colorimetric ri /CS#201 cs /CS#2F2 CS /Pat#201 scn /GS#201 gs \
+            /Sh#201 sh /Fm#201 Do /Im#2F1 Do \
+            BI /W 1 /H 1 /BPC 8 /CS /Device#20Gray /Tag#20Name /Val#231 /Nested << /Sub#20Key /Inner#2FVal >> ID \x80 EI \
+            BT /#2FF#201 10 Tf 7 Tr 1 0 0 1 10 20 Tm (C) Tj ET \
+            BT /#2FF#201 10 Tf 0 Tr 1 0 0 1 10 40 Tm (A) Tj ET Q\n"
+            .to_vec();
+        let content_id = pdf.add_object(Stream::new(Dictionary::new(), stream_bytes));
+        let pages_id = pdf.new_object_id();
+        let page_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! {
+                    "/F 1" => font_id,
+                },
+                "ExtGState" => dictionary! {
+                    "GS 1" => gs_id,
+                },
+                "Shading" => dictionary! {
+                    "Sh 1" => sh_id,
+                },
+                "XObject" => dictionary! {
+                    "Fm 1" => form_stream,
+                    "Im/1" => img_stream,
+                },
+            },
+            "Contents" => content_id,
+        }));
+        pdf.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => vec![page_id.into()],
+            }),
+        );
+        let catalog_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        }));
+        pdf.trailer.set("Root", catalog_id);
+
+        let parsed = parse_loaded(pdf, Config::default(), &mut NoObserver).unwrap();
+        let doc = &parsed.document;
+        let page = &doc.pages()[0];
+
+        // Graphic ops decoded into logical names
+        let ops: Vec<&ir::GraphicOp> = doc.graphic_ops().iter().map(|n| &n.op).collect();
+        assert!(ops.contains(&&ir::GraphicOp::RenderingIntent("Relative Colorimetric".into())));
+        assert!(ops.contains(&&ir::GraphicOp::FillColorSpace("CS 1".into())));
+        assert!(ops.contains(&&ir::GraphicOp::StrokeColorSpace("CS/2".into())));
+        assert!(ops.contains(&&ir::GraphicOp::FillScn(vec![ir::ColorArg::Name("Pat 1".into())])));
+        assert!(ops.iter().any(|op| matches!(op, ir::GraphicOp::ExtGState { name, .. } if name == "GS 1")));
+
+        // Shading decoded
+        assert!(page.curves().iter().any(|c| matches!(c.kind(), ir::CurveKind::Shading { name } if name == "Sh 1")));
+
+        // XObject Do decoded and matched lopdf Resource /XObject keys (including Form child scope font lookup)
+        assert!(page.forms().iter().any(|f| matches!(
+            f.payload(),
+            ir::FormPayload::XobjRef { name, target_xobj_id: Some(_) } if name == "Fm 1"
+        )));
+        assert!(page.forms().iter().any(|f| matches!(
+            f.payload(),
+            ir::FormPayload::XobjRef { name, target_xobj_id: None } if name == "Im/1"
+        )));
+        assert_eq!(page.xobjects().len(), 1);
+        assert!(page.ungrouped_characters().iter().any(|ch| {
+            let sid = *ch.style();
+            let fk = page.styles().get(sid).font_key.as_deref();
+            fk == Some("F Form")
+        }));
+        assert!(page.ungrouped_characters().iter().any(|ch| {
+            let sid = *ch.style();
+            let fk = page.styles().get(sid).font_key.as_deref();
+            fk == Some("/F 1")
+        }));
+
+        // InlineImage param keys, Name values, and Dict keys decoded
+        let inline_params = page.forms().iter().find_map(|f| match f.payload() {
+            ir::FormPayload::InlineImage { params, .. } => Some(params),
+            _ => None,
+        }).unwrap();
+        assert!(inline_params.iter().any(|(k, v)| k == "CS" && v == &ir::InlineImageValue::Name("Device Gray".into())));
+        assert!(inline_params.iter().any(|(k, v)| k == "Tag Name" && v == &ir::InlineImageValue::Name("Val#1".into())));
+        assert!(inline_params.iter().any(|(k, v)| k == "Nested" && v == &ir::InlineImageValue::Dict(vec![("Sub Key".into(), ir::InlineImageValue::Name("Inner/Val".into()))])));
+    }
+
+    #[test]
+    fn inline_image_escaped_im_mask_and_non_utf8_do_non_collision() {
+        let mut pdf = Pdf::with_version("1.4");
+        let replacement_xobj = pdf.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1,
+                "Height" => 1,
+            },
+            vec![0xff],
+        ));
+        // Full-page escaped /#49M true inline mask and escaped /#4C length; plus /#81 Do without b"\x81" key
+        // (must NOT match literal "\u{FFFD}" key in /Resources/XObject).
+        let stream_bytes = b"\
+            q 200 0 0 200 0 0 cm BI /#49M true /W 1 /H 1 /BPC 1 /#4C 4 ID A\x00EI EI Q \
+            q /#81 Do Q\n"
+            .to_vec();
+        let content_id = pdf.add_object(Stream::new(Dictionary::new(), stream_bytes));
+        let pages_id = pdf.new_object_id();
+        let page_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! {
+                    "\u{FFFD}" => replacement_xobj,
+                },
+            },
+            "Contents" => content_id,
+        }));
+        pdf.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => vec![page_id.into()],
+            }),
+        );
+        let catalog_id = pdf.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        }));
+        pdf.trailer.set("Root", catalog_id);
+
+        let parsed = parse_loaded(pdf, Config::default(), &mut NoObserver).unwrap();
+        let page = &parsed.document.pages()[0];
+        assert!(!page.ocr_signals().bg_ge50);
+        assert!(page.ocr_signals().mask_only_ge50);
+        assert!(page.forms().iter().any(|f| matches!(
+            f.payload(),
+            ir::FormPayload::InlineImage { params, data }
+                if params.iter().any(|(k, _)| k == "IM") && data == b"A\x00EI"
+        )));
+        assert!(
+            !page
+                .forms()
+                .iter()
+                .any(|f| matches!(f.payload(), ir::FormPayload::XobjRef { .. })),
+            "non-UTF-8 /#81 Do must not fall back to literal U+FFFD XObject key"
+        );
+    }
+}

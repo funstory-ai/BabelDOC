@@ -1,14 +1,11 @@
 //! PDF content construction and serial application, without Python callbacks.
 #![forbid(unsafe_code)]
 
-mod codecs;
 mod content;
 mod fonts;
 mod pdf;
 mod retry;
 pub use retry::{WriteAttempt, write_with_retry};
-/// Python-compatible inline-image decoder; exposed for differential unit tests.
-pub use codecs::base64 as decode_inline_data;
 pub use content::*;
 pub use fonts::*;
 pub use lopdf::Document as PdfDocument;
@@ -16,7 +13,7 @@ pub use pdf::*;
 
 #[derive(Debug)]
 pub enum WriterError {
-    Ir(babeldoc_ir_core::AccessError),
+    Ir(babeldoc_ir::GraphicOpError),
     Pdf(lopdf::Error),
     Invalid(String),
     Io(std::io::Error),
@@ -32,8 +29,8 @@ impl std::fmt::Display for WriterError {
     }
 }
 impl std::error::Error for WriterError {}
-impl From<babeldoc_ir_core::AccessError> for WriterError {
-    fn from(e: babeldoc_ir_core::AccessError) -> Self {
+impl From<babeldoc_ir::GraphicOpError> for WriterError {
+    fn from(e: babeldoc_ir::GraphicOpError) -> Self {
         Self::Ir(e)
     }
 }
@@ -51,5 +48,3 @@ pub type Result<T> = std::result::Result<T, WriterError>;
 fn required<T>(v: Option<T>, field: &str) -> Result<T> {
     v.ok_or_else(|| WriterError::Invalid(format!("missing {field}")))
 }
-
-pub use codecs::base85 as decode_base85;

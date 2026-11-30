@@ -1,68 +1,78 @@
-//! Parser-local lookup reuses IR instructions as the full equality witness.
+//! Parser-local lookup reuses IR GraphicState values as the full equality witness.
 use super::*;
-use ir::Instructions;
+use ir::{GraphicState, GraphicStateId, GraphicStatePool};
 use std::hash::{Hash, Hasher};
+
 #[derive(Default)]
 pub(super) struct GraphicPool {
-    first: HashMap<u64, Edge>,
-    collisions: HashMap<u64, Vec<Edge>>,
-    pub ocr_black: Option<Edge>,
+    first: HashMap<u64, GraphicStateId>,
+    collisions: HashMap<u64, Vec<GraphicStateId>>,
 }
+
+pub(super) fn matrix_bits(m: ir::PdfMatrix) -> [u64; 6] {
+    ir::matrix_bits(m)
+}
+
 impl GraphicPool {
-    pub fn hash(instruction: &Instructions) -> u64 {
+    pub fn hash(state: &GraphicState) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        match instruction {
-            Instructions::Materialized(text) => {
+        match state {
+            GraphicState::Absent => {
                 0u8.hash(&mut h);
-                text.hash(&mut h);
             }
-            Instructions::View(v) => {
+            GraphicState::Chain { tail, target_ctm } => {
                 1u8.hash(&mut h);
-                v.tail.hash(&mut h);
-                v.include_clipping.hash(&mut h);
-                v.suffix_parts.hash(&mut h);
+                tail.hash(&mut h);
+                target_ctm.map(matrix_bits).hash(&mut h);
             }
         }
         h.finish()
     }
-    fn equal(a: &Instructions, b: &Instructions) -> bool {
+
+    pub fn equal(a: &GraphicState, b: &GraphicState) -> bool {
         match (a, b) {
-            (Instructions::Materialized(a), Instructions::Materialized(b)) => a == b,
-            (Instructions::View(a), Instructions::View(b)) => {
-                a.tail == b.tail
-                    && a.include_clipping == b.include_clipping
-                    && a.suffix_parts == b.suffix_parts
-            }
+            (GraphicState::Absent, GraphicState::Absent) => true,
+            (
+                GraphicState::Chain {
+                    tail: t1,
+                    target_ctm: c1,
+                },
+                GraphicState::Chain {
+                    tail: t2,
+                    target_ctm: c2,
+                },
+            ) => t1 == t2 && c1.map(matrix_bits) == c2.map(matrix_bits),
             _ => false,
         }
     }
-    pub fn find(&self, table: &ir::Table, instruction: &Instructions) -> Option<&Edge> {
-        self.find_hash(table, instruction, Self::hash(instruction))
+
+    pub fn find(&self, pool: &GraphicStatePool, state: &GraphicState) -> Option<GraphicStateId> {
+        self.find_hash(pool, state, Self::hash(state))
     }
-    fn find_hash(&self, table: &ir::Table, instruction: &Instructions, hash: u64) -> Option<&Edge> {
+
+    fn find_hash(
+        &self,
+        pool: &GraphicStatePool,
+        state: &GraphicState,
+        hash: u64,
+    ) -> Option<GraphicStateId> {
         self.first
             .get(&hash)
             .into_iter()
             .chain(self.collisions.get(&hash).into_iter().flatten())
-            .find(|e| {
-                Self::equal(
-                    table
-                        .graphic_state_instructions(e)
-                        .expect("pool entries are graphic states"),
-                    instruction,
-                )
-            })
+            .copied()
+            .find(|&id| Self::equal(pool.get(id), state))
     }
-    pub fn insert(&mut self, hash: u64, edge: Edge) {
+
+    pub fn insert(&mut self, hash: u64, id: GraphicStateId) {
         match self.first.entry(hash) {
             std::collections::hash_map::Entry::Vacant(v) => {
-                v.insert(edge);
+                v.insert(id);
             }
             std::collections::hash_map::Entry::Occupied(_) => {
-                self.collisions.entry(hash).or_default().push(edge);
+                self.collisions.entry(hash).or_default().push(id);
             }
         }
     }
 }
-#[cfg(test)]
-mod pool_tests;
+

@@ -5,8 +5,6 @@ edition = "2024"
 
 [dependencies]
 lopdf = { version = "=0.45.0", default-features = false, features = ["rayon"] }
-ruzstd = "=0.9.0"
-serde_json = { workspace = true }
 log = { workspace = true }
-babeldoc-ir-core = { path = "../ir_core" }
+babeldoc-ir = { path = "../ir" }
 babeldoc-font-core = { path = "../font_core" }

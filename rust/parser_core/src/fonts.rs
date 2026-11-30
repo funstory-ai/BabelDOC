@@ -11,9 +11,8 @@ use std::sync::{Arc, LazyLock};
 
 include!("font_cmap_data.rs");
 mod maps;
-#[cfg(test)]
-mod maps_tests;
 use lopdf::resource::Policy;
+#[cfg(test)]
 pub(crate) use maps::projection_codes;
 use maps::*;
 
@@ -638,12 +637,11 @@ impl FontBackend {
     pub fn unicode_text(&self, code: u32, fallback: &str) -> String {
         self.unicode_text_with_policy(code, fallback, None).unwrap()
     }
-    pub fn unicode_text_with_policy(
+    pub fn decode_unicode_with_policy(
         &self,
         code: u32,
-        fallback: &str,
         policy: Option<&Policy>,
-    ) -> Result<String, FontError> {
+    ) -> Result<Option<String>, FontError> {
         Ok(self
             .unicode_with_policy(code, policy)?
             .map(Cow::into_owned)
@@ -651,7 +649,16 @@ impl FontBackend {
                 self.identity_unicode
                     .then(|| char::from_u32(code).map(|c| c.to_string()))
                     .flatten()
-            })
+            }))
+    }
+    pub fn unicode_text_with_policy(
+        &self,
+        code: u32,
+        fallback: &str,
+        policy: Option<&Policy>,
+    ) -> Result<String, FontError> {
+        Ok(self
+            .decode_unicode_with_policy(code, policy)?
             .unwrap_or_else(|| fallback.to_owned()))
     }
     /// Standalone numeric witness; the product parser passes its policy to width_with_policy.
@@ -2856,5 +2863,3 @@ fn bbox(doc: &Document, o: Option<&Object>) -> [f64; 4] {
     }
     [0, 1, 2, 3].map(|i| number(&vals[i]).unwrap_or(0.0))
 }
-#[cfg(test)]
-mod fonts_tests;

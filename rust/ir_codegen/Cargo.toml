@@ -1,0 +1,10 @@
+[package]
+name = "babeldoc-ir-codegen"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+proc-macro2 = "=1.0.107"
+syn = { version = "=2.0.119", features = ["full", "visit", "visit-mut"] }
+quote = "=1.0.47"
+prettyplease = "=0.2.37"

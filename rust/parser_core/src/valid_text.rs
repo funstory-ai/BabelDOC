@@ -21,8 +21,6 @@ pub fn is_space(text: &str) -> bool {
         })
 }
 
-#[cfg(test)]
-mod valid_text_tests;
 pub fn collect(
     pages: &[Vec<String>],
     has_char: impl Fn(&str) -> bool,

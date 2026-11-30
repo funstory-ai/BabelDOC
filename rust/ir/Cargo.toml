@@ -1,0 +1,11 @@
+[package]
+name = "babeldoc-ir"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+babeldoc-ir-codegen = { path = "../ir_codegen" }
+serde_json = { workspace = true }

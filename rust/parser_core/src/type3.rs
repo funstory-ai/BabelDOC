@@ -130,7 +130,10 @@ fn image_rect(
     let get = |short: &str, long: &str| {
         attrs
             .iter()
-            .find(|(k, _)| k == short || k == long)
+            .find(|(k, _)| {
+                let decoded = crate::tokens::decode_name(k);
+                decoded == short || decoded == long
+            })
             .map(|(_, v)| v)
     };
     if !matches!(get("IM","ImageMask"),Some(Token::Word(w)) if w=="true") {
@@ -198,7 +201,7 @@ fn drawings(
     let mut last = [0.; 2];
     let mut text_matrix = [1., 0., 0., 1., 0., 0.];
     let mut line_matrix = text_matrix;
-    let mut font_name = String::new();
+    let mut font_name: Vec<u8> = Vec::new();
     let mut font_size = 0.;
     let mut horizontal_scale = 1.;
     let mut rise = 0.;
@@ -272,7 +275,7 @@ fn drawings(
                 line_matrix = text_matrix;
             }
             "Tf" => {
-                font_name = required(op.args.first())?.name()?.to_owned();
+                font_name = crate::tokens::decode_name_bytes(required(op.args.first())?.name()?);
                 font_size = *required(v.last())?;
             }
             "Tm" if v.len() == 6 => {
@@ -297,7 +300,7 @@ fn drawings(
             }
             "Tj" | "TJ" => {
                 let font = dict(doc, dict(doc, required(resources)?)?.get(b"Font")?)?
-                    .get(font_name.as_bytes())?;
+                    .get(&font_name)?;
                 let values = match required(op.args.first())? {
                     Token::Array(a) => a.as_slice(),
                     token => std::slice::from_ref(token),
@@ -338,9 +341,9 @@ fn drawings(
                 }
             }
             "Do" => {
-                let name = required(op.args.first())?.name()?;
+                let name = crate::tokens::decode_name_bytes(required(op.args.first())?.name()?);
                 let objects = dict(doc, required(resources)?)?.get(b"XObject")?;
-                let object = dict(doc, objects)?.get(name.as_bytes())?;
+                let object = dict(doc, objects)?.get(&name)?;
                 let id = if let Object::Reference(id) = object {
                     if active.contains(id) {
                         continue;
@@ -501,8 +504,4 @@ fn boxes_with_execution(
     Ok(result)
 }
 
-#[cfg(test)]
-mod type3_tests;
 
-#[cfg(test)]
-mod expansion_tests;

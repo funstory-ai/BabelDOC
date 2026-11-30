@@ -1,6 +1,5 @@
 use super::*;
-use babeldoc_il_types::{CurveDebugInfo, RuntimeBool};
-use ir::{InstructionView, Instructions};
+use ir::GraphicState;
 use std::sync::Arc;
 
 pub(super) const MAX_FONT_ALIAS_BYTES: usize = 4096;
@@ -40,74 +39,6 @@ impl ScopeFonts {
         (resolved, skipped_overlong)
     }
 }
-impl ClipList {
-    fn formatted(&self, target: Matrix) -> Option<String> {
-        let target_bits = target.map(f64::to_bits);
-        {
-            let cached = self
-                .formatted
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(cached) = cached.as_ref()
-                && cached.target_bits == target_bits
-            {
-                return cached.text.clone();
-            }
-        }
-        #[cfg(test)]
-        {
-            self.format_misses
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        let text = format_clip(&self.clip, target);
-        let mut cached = self
-            .formatted
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *cached = Some(FormattedClip { target_bits, text });
-        cached.as_ref().and_then(|cached| cached.text.clone())
-    }
-}
-fn format_clip(clip: &Clip, target: Matrix) -> Option<String> {
-    let transform = mul(clip.ctm, inv(target));
-    let mut args = Vec::new();
-    for seg in clip.path.iter() {
-        if clip.ctm == target {
-            for x in &seg.coords {
-                args.push(format!("{x:.6}"))
-            }
-        } else {
-            for p in seg.coords.chunks(2) {
-                let q = pt(transform, [p[0], p[1]]);
-                args.extend(q.iter().map(|x| format!("{x:.6}")))
-            }
-        }
-        args.push(seg.op.clone())
-    }
-    (!args.is_empty()).then(|| {
-        format!(
-            "{} {}",
-            args.join(" "),
-            if clip.evenodd { "W* n" } else { "W n" }
-        )
-    })
-}
-fn formatted_clips(clips: Option<&ClipList>, target: Option<Matrix>) -> Vec<String> {
-    let (Some(clips), Some(target)) = (clips, target) else {
-        return Vec::new();
-    };
-    let mut nodes = Vec::new();
-    let mut current = Some(clips);
-    while let Some(node) = current {
-        nodes.push(node);
-        current = node.parent.as_deref();
-    }
-    nodes
-        .into_iter()
-        .rev()
-        .filter_map(|node| node.formatted(target))
-        .collect()
-}
 pub(super) enum Buffered {
     // Projection filters these chars, but they still count toward a native batch.
     FilteredChar,
@@ -116,7 +47,7 @@ pub(super) enum Buffered {
         size: f64,
         advance: f64,
         cid: u32,
-        text: String,
+        decode: Option<String>,
         font: String,
         font_descent: f64,
         font_xref: i64,
@@ -124,17 +55,17 @@ pub(super) enum Buffered {
         xid: i64,
         order: i64,
         snap: Snapshot,
-        tm: Matrix,
-        mode: i64,
+        render_mode: ir::SourceRenderMode,
+        visibility: ir::SourceVisibilitySignals,
     },
     Curve {
-        path: Arc<[Segment]>,
+        path: Vec<ir::PathOp>,
         primitive: Option<Vec<f64>>,
         ctm: Matrix,
         xid: i64,
         order: i64,
         snap: Snapshot,
-        clips: Option<Arc<ClipList>>,
+        clip_id: Option<ir::ClipId>,
         stroke: bool,
         fill: bool,
         evenodd: bool,
@@ -145,7 +76,7 @@ pub(super) enum Buffered {
         xid: i64,
         order: i64,
         snap: Snapshot,
-        clips: Option<Arc<ClipList>>,
+        clip_id: Option<ir::ClipId>,
     },
 }
 // The reference stores font xrefs and Form ids in the same dictionary. A Form
@@ -201,11 +132,11 @@ impl BboxMap {
 }
 
 impl Parser {
-    fn curve_ctm(&mut self, matrix: Matrix) -> ir::CurveCtm {
-        self.curve_ctms
+    fn curve_ctm(&mut self, matrix: Matrix) -> ir::CtmId {
+        *self
+            .curve_ctms
             .entry(matrix.map(f64::to_bits))
-            .or_insert_with(|| ir::CurveCtm::from_matrix(matrix))
-            .clone()
+            .or_insert_with(|| self.curve_ctm_pool.push(matrix))
     }
 
     pub(super) fn prepare_form_resources(&mut self, resources: &Arc<Object>) {
@@ -418,45 +349,6 @@ impl Parser {
             resolved: HashMap::new(),
         })
     }
-    fn font_boxes(&mut self, f: &FontEntry, descent: f64) -> Vec<Edge> {
-        let key = (f.identity, f.name.clone(), descent.to_bits());
-        if let Some(v) = self.box_cache.get(&key) {
-            return v.iter().map(Edge::share).collect();
-        }
-        let b = &f.backend;
-        let mut boxes = Vec::new();
-        if f.xref == 0 {
-            return boxes;
-        }
-        let default_keys = [0, 256];
-        let keys = if b.projection_cmap.is_empty() {
-            &default_keys[..]
-        } else {
-            &b.projection_cmap
-        };
-        for cid in fonts::projection_codes(keys, b.projection_bboxes.len()) {
-            if let Some(b) = b.projection_bboxes.get(cid as usize) {
-                if *b == [0., 0., 500., 698.] || *b == [0.; 4] {
-                    continue;
-                }
-                boxes.push(
-                    self.table
-                        .attach(Node::new(NodeData::PdfFontCharBoundingBox(
-                            ir::DataPdfFontCharBoundingBox {
-                                x: Some(b[0]),
-                                y: Some(b[1]),
-                                x2: Some(b[2]),
-                                y2: Some(b[3]),
-                                char_id: Some(cid as i64),
-                            },
-                        ))),
-                )
-            }
-        }
-        self.box_cache
-            .insert(key, boxes.iter().map(Edge::share).collect());
-        boxes
-    }
     fn record_bbox_map(&mut self, f: &FontEntry, descent: f64, form: Option<i64>) {
         let key = (f.identity, f.name.clone(), descent.to_bits());
         let map = if let Some(&map) = self.bbox_map_cache.get(&key) {
@@ -532,7 +424,7 @@ impl Parser {
             } else {
                 0.
             };
-            let xid = slot.map(|i| self.xobjects[i].xobj_id.unwrap()).unwrap_or(0);
+            let xid = slot.map(|i| self.xobjects[i].xobj_id().0 as i64).unwrap_or(0);
             self.projected_descents.insert(
                 (xid, f.name.clone()),
                 b.type3_metrics
@@ -542,75 +434,41 @@ impl Parser {
                     .unwrap_or(descent),
             );
             self.record_bbox_map(f, descent, slot.map(|_| xid));
-            let boxes = self.font_boxes(f, descent);
-            let font = ir::DataPdfFont {
-                name: Some(b.font_name.clone()),
-                font_id: Some(tokens::canonical_name(&f.name)),
-                xref_id: (f.xref != 0).then_some(f.xref),
-                encoding_length: Some(b.encoding_length as i64),
+            let font_id = ir::FontId(self.doc_fonts.len());
+            let font = ir::FontResource {
+                id: font_id,
+                source_key: tokens::canonical_name(&f.name),
+                name: b.font_name.clone(),
+                encoding_length: b.encoding_length as i64,
                 font_subtype: (f.xref != 0).then(|| b.font_subtype.clone()),
-                ascent: Some(
-                    b.type3_metrics
-                        .as_ref()
-                        .filter(|_| f.xref != 0)
-                        .map(|m| m.ascent)
-                        .unwrap_or(b.ascent),
-                ),
-                descent: Some(
-                    b.type3_metrics
-                        .as_ref()
-                        .filter(|_| f.xref != 0)
-                        .map(|m| m.descent)
-                        .unwrap_or(descent),
-                ),
                 type3_em_height: b
                     .type3_metrics
                     .as_ref()
                     .filter(|_| f.xref != 0)
                     .map(|m| m.em_height),
-                type3_font_matrix: b
-                    .type3_metrics
-                    .as_ref()
-                    .filter(|_| f.xref != 0)
-                    .map(|m| m.matrix_text.clone()),
-                type3_font_bbox: b
-                    .type3_metrics
-                    .as_ref()
-                    .filter(|_| f.xref != 0)
-                    .map(|m| m.bbox_text.clone()),
-                bold: b
-                    .style
-                    .filter(|_| f.xref != 0)
-                    .map(|s| RuntimeBool::Int(s.bold as i64)),
-                italic: b
-                    .style
-                    .filter(|_| f.xref != 0)
-                    .map(|s| RuntimeBool::Int(s.italic as i64)),
-                monospace: b
-                    .style
-                    .filter(|_| f.xref != 0)
-                    .map(|s| RuntimeBool::Int(s.mono as i64)),
-                serif: b
-                    .style
-                    .filter(|_| f.xref != 0)
-                    .map(|s| RuntimeBool::Int(s.serif as i64)),
-                pdf_font_char_bounding_box: boxes.iter().map(Edge::share).collect(),
-                ..Default::default()
+                style_flags: ir::FontStyleFlags {
+                    bold: b.style.filter(|_| f.xref != 0).map(|s| s.bold),
+                    italic: b.style.filter(|_| f.xref != 0).map(|s| s.italic),
+                    monospace: b.style.filter(|_| f.xref != 0).map(|s| s.mono),
+                    serif: b.style.filter(|_| f.xref != 0).map(|s| s.serif),
+                },
+                xref_id: (f.xref != 0).then_some(f.xref),
             };
-            let e = self.table.attach(Node::new(NodeData::PdfFont(font)));
+            let id = self.doc_fonts.push(font);
+            debug_assert_eq!(id, font_id);
             if let Some((_, value)) = self
                 .available_fonts
                 .iter_mut()
                 .find(|(name, _)| name == &f.name)
             {
-                *value = e.share();
+                *value = id;
             } else {
-                self.available_fonts.push((f.name.clone(), e.share()));
+                self.available_fonts.push((f.name.clone(), id));
             }
             let fonts = if let Some(slot) = slot {
-                &mut self.xobjects[slot].pdf_font
+                self.xobjects[slot].fonts_mut()
             } else {
-                &mut self.page.pdf_font
+                &mut self.page_fonts
             }; // Resource keys are unique; inherited fonts are replaced by same id.
                // Keep source order; Python removes the prior font before appending.
                // The inherited font names are tracked by the enclosing scope.
@@ -620,7 +478,7 @@ impl Parser {
                 fonts.remove(i);
             }
             names.push(f.name.clone());
-            fonts.push(e);
+            fonts.push(id);
         }
         Ok(())
     }
@@ -628,11 +486,8 @@ impl Parser {
         &self,
         _fonts: &ScopeFonts,
         _slot: Option<usize>,
-    ) -> Vec<Edge> {
-        self.available_fonts
-            .iter()
-            .map(|(_, edge)| edge.share())
-            .collect()
+    ) -> Vec<ir::FontId> {
+        self.available_fonts.iter().map(|(_, id)| *id).collect()
     }
     pub(super) fn ensure_text_font(&mut self, st: &State, fonts: &mut ScopeFonts) -> Result<()> {
         let Some(name) = st.font.as_ref() else {
@@ -735,7 +590,6 @@ impl Parser {
         fonts: &mut ScopeFonts,
         xid: i64,
         snap: &Snapshot,
-        _clips: Option<&ClipList>,
         buffer: &mut Vec<Buffered>,
     ) -> Result<()> {
         let Some(f) = self.find_font(st, fonts).cloned() else {
@@ -749,6 +603,16 @@ impl Parser {
         let dx = 0.001 * st.size * scale;
         let mut pos = st.line;
         let mut need = false;
+        let render_mode = ir::SourceRenderMode::from_pdf_mode(st.mode);
+        let fill_white = st.fill_color.is_white_like();
+        let stroke_white = st.stroke_color.is_white_like();
+        let (eff_alpha, white_text) = match st.mode {
+            0 | 4 => (st.ca, fill_white),
+            1 | 5 => (st.ca_stroke, stroke_white),
+            2 | 6 => (st.ca.max(st.ca_stroke), fill_white && stroke_white),
+            _ => (st.ca, fill_white),
+        };
+        let ca_zero = eff_alpha <= 0.0;
         for t in seq {
             match t {
                 Token::Int(_) | Token::Real(_) => {
@@ -766,10 +630,15 @@ impl Parser {
                         let adv = b.width_with_policy(cid, self.pdf.parser_policy.as_ref())?
                             * st.size
                             * scale;
+                        ir::known_wrong!(
+                            id = "H13",
+                            stage = "Parser",
+                            summary = "Drops render mode 7 characters completely and filters out visual_roundtrip mode 3 or non-0/90-deg rotated characters while consuming render_order",
+                            stage2_note = "Model SourceRenderMode explicitly in CharacterPayload instead of dropping glyphs at parse time",
+                        );
                         if st.mode != 7 {
-                            let text = b.unicode_text_with_policy(
+                            let decode = b.decode_unicode_with_policy(
                                 cid,
-                                &format!("(cid:{cid})"),
                                 self.pdf.parser_policy.as_ref(),
                             )?;
                             let (ll, ur) = if b.vertical {
@@ -809,12 +678,24 @@ impl Parser {
                                 && ((-0.1..=0.1).contains(&rotation)
                                     || (89.9..=90.1).contains(&rotation))
                             {
+                                let clipped = if st.has_clip {
+                                    match st.clip_bbox {
+                                        Some(cb) => {
+                                            (cb[2] - cb[0]) <= 0.1
+                                                || (cb[3] - cb[1]) <= 0.1
+                                                || !ocr_signals::boxes_intersect(cb, bbox)
+                                        }
+                                        None => true,
+                                    }
+                                } else {
+                                    false
+                                };
                                 buffer.push(Buffered::Char {
                                     bbox,
                                     size,
                                     advance: adv,
                                     cid,
-                                    text,
+                                    decode,
                                     font: if f.name == "UNKNOW" {
                                         f.name.clone()
                                     } else {
@@ -831,9 +712,14 @@ impl Parser {
                                     vertical: m[0] == 0. && m[3] == 0.,
                                     xid,
                                     order,
-                                    snap: snap.clone(),
-                                    tm: st.tm,
-                                    mode: st.mode,
+                                    snap: *snap,
+                                    render_mode,
+                                    visibility: ir::SourceVisibilitySignals {
+                                        ca_zero,
+                                        white_text,
+                                        clipped,
+                                        occluded_by_bg: false,
+                                    },
                                 })
                             } else {
                                 buffer.push(Buffered::FilteredChar);
@@ -856,103 +742,26 @@ impl Parser {
         }
         Ok(())
     }
-    fn render_snapshot(&self, snap: &Snapshot, include: bool, target: Option<Matrix>) -> String {
-        let mut kept = Vec::new();
-        let mut at = snap.tail;
-        while let Some(i) = at {
-            let node = self
-                .history
-                .get(i)
-                .expect("snapshot history indices are owned by this parser");
-            let ir::HistoryNode {
-                op,
-                arg,
-                replace_key: key,
-                version: v,
-                ..
-            } = node;
-            if key
-                .as_ref()
-                .is_none_or(|k| snap.latest.iter().any(|(x, y)| x == k && y == v))
-            {
-                if include || !matches!(op.as_str(), "W n" | "W* n") {
-                    let text = match arg {
-                        ir::HistoryArg::Text(s) => s.clone(),
-                        ir::HistoryArg::CtmAware { value, .. } => value.clone(),
-                    };
-                    let mut result = format!("{text} {op}");
-                    if let (Some(target), ir::HistoryArg::CtmAware { ctm, .. }) = (target, arg) {
-                        if let PythonValue::Tuple(v) = ctm {
-                            let source: Matrix = v
-                                .iter()
-                                .map(|x| x.as_f64().unwrap())
-                                .collect::<Vec<_>>()
-                                .try_into()
-                                .unwrap();
-                            if source != target {
-                                let m = mul(inv(target), source);
-                                if !m.iter().zip(ID).all(|(x, y)| (*x - y).abs() <= 1e-9) {
-                                    result = format!("{} cm {result} {} cm", cm(m), cm(inv(m)))
-                                }
-                            }
-                        }
-                    }
-                    kept.push(result)
-                }
-            }
-            at = self.history.parent_key(node)
-        }
-        kept.reverse();
-        kept.join(" ")
-    }
     fn graphic(
         &mut self,
         snap: &Snapshot,
-        include: bool,
         target: Option<Matrix>,
-        clips: Option<&ClipList>,
-        extra: Option<String>,
-        preserve: bool,
-    ) -> Edge {
-        let mut suffix = if include {
-            formatted_clips(clips, target)
-        } else {
-            Vec::new()
+    ) -> ir::GraphicStateId {
+        let state = GraphicState::Chain {
+            tail: snap.tail,
+            target_ctm: if snap.has_ctm_aware {
+                target.map(to_pdf_matrix)
+            } else {
+                None
+            },
         };
-        if let Some(extra) = extra {
-            if !extra.is_empty() {
-                suffix.push(extra)
-            }
+        if let Some(id) = self.pool.find(&self.graphic_states, &state) {
+            return id;
         }
-        let lazy = snap.count > 256 && !preserve;
-        let instruction = if lazy {
-            Instructions::View(InstructionView {
-                tail: snap.tail,
-                latest_versions: snap.latest.clone(),
-                include_clipping: include,
-                suffix_parts: suffix,
-            })
-        } else {
-            let mut parts = Vec::new();
-            let base = self.render_snapshot(snap, include, if preserve { target } else { None });
-            if !base.is_empty() {
-                parts.push(base)
-            }
-            parts.extend(suffix);
-            let text = parts.join(" ");
-            Instructions::Materialized(text)
-        };
-        if let Some(e) = self.pool.find(&self.table, &instruction) {
-            return e.share();
-        }
-        let hash = pool::GraphicPool::hash(&instruction);
-        let e = self
-            .table
-            .attach(Node::new(NodeData::GraphicState(ir::DataGraphicState {
-                passthrough_per_char_instruction: Some(instruction),
-            })));
-        self.pool.insert(hash, e.share());
-        e
+        let hash = pool::GraphicPool::hash(&state);
+        let id = self.graphic_states.push(state);
+        self.pool.insert(hash, id);
+        id
     }
     // Commit each completed subtree immediately. Keeping Inline<Box<Node>>
     // until document finalization pads every path to the largest schema payload
@@ -970,7 +779,7 @@ impl Parser {
                     size,
                     advance,
                     cid,
-                    text,
+                    decode,
                     font,
                     font_descent,
                     font_xref,
@@ -978,27 +787,14 @@ impl Parser {
                     xid,
                     order,
                     snap,
-                    tm,
-                    mode,
+                    render_mode,
+                    visibility,
                 } => {
-                    self.valid_text.last_mut().unwrap().push(text.clone());
-                    let gs = if self.config.ocr_workaround {
-                        if let Some(e) = &self.pool.ocr_black {
-                            e.share()
-                        } else {
-                            let e = self.table.attach(Node::new(NodeData::GraphicState(
-                                ir::DataGraphicState {
-                                    passthrough_per_char_instruction: Some(
-                                        Instructions::Materialized("0 g 0 G".into()),
-                                    ),
-                                },
-                            )));
-                            self.pool.ocr_black = Some(e.share());
-                            e
-                        }
-                    } else {
-                        self.graphic(&snap, false, None, None, None, false)
-                    };
+                    let valid_text_entry = decode
+                        .clone()
+                        .unwrap_or_else(|| format!("(cid:{cid})"));
+                    self.valid_text.last_mut().unwrap().push(valid_text_entry);
+                    let gs = self.graphic(&snap, None);
                     let descent = font_descent * size / 1000.;
                     let mut vb = if vertical {
                         [bbox[0] - descent, bbox[1], bbox[2] - descent, bbox[3]]
@@ -1016,13 +812,36 @@ impl Parser {
                     if size == 0. {
                         continue;
                     }
-                    let debug = self
-                        .config
-                        .visual_roundtrip_mode;
-                    let ch=ir::DataPdfCharacter{r#box:Some(box_edge(bbox)),visual_bbox:Some(edge(NodeData::VisualBbox(ir::DataVisualBbox{r#box:Some(box_edge(vb))}))),pdf_style:Some(edge(NodeData::PdfStyle(ir::DataPdfStyle{graphic_state:Some(gs),font_id:Some(font),font_size:Some(size)}))),pdf_character_id:Some(cid as i64),advance:Some(advance),char_unicode:Some(if is_space(&text){" ".into()}else{text}),vertical:Some(vertical),xobj_id:Some(xid),render_order:if self.config.ocr_workaround{None}else{Some(order)},sub_render_order:Some(0),visual_roundtrip_text_scale_x:debug.then_some(tm[0]),visual_roundtrip_text_scale_y:debug.then_some(tm[3]),visual_roundtrip_text_render_mode:debug.then_some(mode),..Default::default()};
-                    self.page
-                        .pdf_character
-                        .push(self.table.attach(Node::new(NodeData::PdfCharacter(ch))));
+                    let style = self.styles.push(ir::CharacterStyle {
+                        graphic_state: gs,
+                        font_key: Some(font),
+                        font_size: Some(size),
+                    });
+                    let decode_status = match decode {
+                        Some(text) => ir::UnicodeDecodeStatus::Decoded {
+                            text: if is_space(&text) { " ".into() } else { text },
+                        },
+                        None => ir::UnicodeDecodeStatus::FallbackCid { cid },
+                    };
+                    let render_order = ir::RenderOrder::Original { order, sub: 0 };
+                    let ch = ir::ParserCharacter::new(
+                        style,
+                        to_bbox(bbox),
+                        render_order,
+                        advance,
+                        vertical,
+                        None,
+                        false,
+                        ir::ParserCharacterPayload::SourceGlyph {
+                            cid: cid as i64,
+                            decode: decode_status,
+                            visual_bbox: to_bbox(vb),
+                            scope: to_render_scope(xid),
+                            render_mode,
+                            visibility,
+                        },
+                    );
+                    self.ungrouped_characters.push(ch);
                 }
                 Buffered::Curve {
                     path,
@@ -1031,7 +850,7 @@ impl Parser {
                     xid,
                     order,
                     snap,
-                    clips,
+                    clip_id,
                     stroke,
                     fill,
                     evenodd,
@@ -1039,76 +858,54 @@ impl Parser {
                     if !self.config.enable_graphic_element_process {
                         continue;
                     }
-                    self.charge_clip_output(clips.as_deref(), expansion, None)?;
-                    let mut pts = Vec::new();
-                    let mut paths = Vec::new();
-                    let mut raw = Vec::new();
-                    for seg in path.iter() {
-                        let p = if seg.op == "h" {
-                            [path[0].coords[0], path[0].coords[1]]
-                        } else {
-                            let n = seg.coords.len();
-                            [seg.coords[n - 2], seg.coords[n - 1]]
+                    self.charge_clip_output(clip_id, expansion, None)?;
+                    let first_pt = match path[0] {
+                        ir::PathOp::MoveTo(p)
+                        | ir::PathOp::LineTo(p)
+                        | ir::PathOp::CurveTo { c1: p, .. }
+                        | ir::PathOp::CurveToV { c2: p, .. }
+                        | ir::PathOp::CurveToY { c1: p, .. } => [p.x, p.y],
+                        ir::PathOp::ClosePath => [0.0, 0.0],
+                    };
+                    let mut pts = Vec::with_capacity(path.len());
+                    for op in &path {
+                        let p = match *op {
+                            ir::PathOp::MoveTo(p)
+                            | ir::PathOp::LineTo(p)
+                            | ir::PathOp::CurveTo { to: p, .. }
+                            | ir::PathOp::CurveToV { to: p, .. }
+                            | ir::PathOp::CurveToY { to: p, .. } => [p.x, p.y],
+                            ir::PathOp::ClosePath => first_pt,
                         };
                         pts.push(pt(ctm, p));
-                        if seg.coords.is_empty() {
-                            paths.push(path_edge("h", None, None, false));
-                            raw.push(edge(NodeData::PdfOriginalPath(ir::DataPdfOriginalPath {
-                                pdf_path: Some(path_edge("h", Some(0.), Some(0.), false)),
-                            })));
-                        } else {
-                            let count = seg.coords.len() / 2;
-                            for (i, p) in seg.coords.chunks(2).enumerate() {
-                                let q = pt(ctm, [p[0], p[1]]);
-                                let op = if i + 1 == count { seg.op.as_str() } else { "" };
-                                paths.push(path_edge(op, Some(q[0]), Some(q[1]), true));
-                                raw.push(edge(NodeData::PdfOriginalPath(ir::DataPdfOriginalPath {
-                                    pdf_path: Some(path_edge(op, Some(p[0]), Some(p[1]), true)),
-                                })))
-                            }
-                        }
                     }
-                    let shape = path.iter().map(|s| s.op.as_str()).collect::<String>();
-                    if shape.len() > 3 && shape.ends_with("lh") && pts[pts.len() - 2] == pts[0] {
+                    if path.len() > 3
+                        && matches!(path[path.len() - 2], ir::PathOp::LineTo(_))
+                        && matches!(path[path.len() - 1], ir::PathOp::ClosePath)
+                        && pts[pts.len() - 2] == pts[0]
+                    {
                         pts.pop();
                     }
                     let bbox = bounds(pts.into_iter());
-                    let gs = self.graphic(
-                        &snap,
-                        true,
-                        Some(ctm),
-                        clips.as_deref(),
-                        None,
-                        false,
-                    );
+                    let gs = self.graphic(&snap, Some(ctm));
                     let curve_ctm = self.curve_ctm(ctm);
-                    self.page
-                        .pdf_curve
-                        .push(
-                            self.table
-                                .attach(Node::new(NodeData::PdfCurve(ir::DataPdfCurve {
-                                    r#box: Some(box_edge(bbox)),
-                                    graphic_state: Some(gs),
-                                    pdf_path: paths,
-                                    pdf_original_path: raw,
-                                    pdf_original_path_primitive: primitive.map(|args| {
-                                        edge(NodeData::PdfOriginalPathPrimitive(
-                                            ir::DataPdfOriginalPathPrimitive {
-                                                op: Some("re".into()),
-                                                args,
-                                            },
-                                        ))
-                                    }),
-                                    fill_background: Some(fill),
-                                    stroke_path: Some(stroke),
-                                    evenodd: Some(evenodd),
-                                    debug_info: Some(CurveDebugInfo::Text("a".into())),
-                                    xobj_id: Some(xid),
-                                    render_order: Some(order),
-                                    ctm: curve_ctm,
-                                    ..Default::default()
-                                }))),
-                        );
+                    let primitive_rect = primitive.map(|args| [args[0], args[1], args[2], args[3]]);
+                    self.curves.push(ir::ParserCurve::new(
+                        to_bbox(bbox),
+                        gs,
+                        clip_id,
+                        to_render_scope(xid),
+                        ir::RenderOrder::Original { order, sub: 0 },
+                        curve_ctm,
+                        ir::CurveKind::Path {
+                            fill_background: fill,
+                            stroke_path: stroke,
+                            evenodd,
+                            primitive_rect,
+                            segments: path,
+                            render_in_normal_mode: true,
+                        },
+                    ));
                 }
                 Buffered::Shading {
                     name,
@@ -1116,39 +913,23 @@ impl Parser {
                     xid,
                     order,
                     snap,
-                    clips,
+                    clip_id,
                 } => {
                     if !self.config.enable_graphic_element_process {
                         continue;
                     }
-                    self.charge_clip_output(clips.as_deref(), expansion, None)?;
-                    let gs = self.graphic(
-                        &snap,
-                        true,
-                        Some(ctm),
-                        clips.as_deref(),
-                        Some(format!("{name} sh")),
-                        true,
-                    );
+                    self.charge_clip_output(clip_id, expansion, None)?;
+                    let gs = self.graphic(&snap, Some(ctm));
                     let curve_ctm = self.curve_ctm(ctm);
-                    self.page
-                        .pdf_curve
-                        .push(
-                            self.table
-                                .attach(Node::new(NodeData::PdfCurve(ir::DataPdfCurve {
-                                    r#box: Some(box_edge([0.; 4])),
-                                    graphic_state: Some(gs),
-                                    fill_background: Some(false),
-                                    stroke_path: Some(false),
-                                    evenodd: Some(false),
-                                    passthrough_paint: Some(true),
-                                    debug_info: Some(CurveDebugInfo::Bool(true)),
-                                    xobj_id: Some(xid),
-                                    render_order: Some(order),
-                                    ctm: curve_ctm,
-                                    ..Default::default()
-                                }))),
-                        );
+                    self.curves.push(ir::ParserCurve::new(
+                        to_bbox([0.; 4]),
+                        gs,
+                        clip_id,
+                        to_render_scope(xid),
+                        ir::RenderOrder::Original { order, sub: 0 },
+                        curve_ctm,
+                        ir::CurveKind::Shading { name },
+                    ));
                 }
             }
         }
@@ -1158,14 +939,13 @@ impl Parser {
         &mut self,
         ctm: Matrix,
         xid: i64,
-        xref: i64,
-        kind: &str,
         name: &str,
         bbox: [f64; 4],
         matrix: Matrix,
         snap: &Snapshot,
-        clips: Option<&ClipList>,
-        extra: Option<String>,
+        clip_id: Option<ir::ClipId>,
+        text_clip: Option<ir::TextClip>,
+        target_xobj_id: Option<ir::XobjId>,
     ) -> Result<()> {
         let combined = mul(matrix, ctm);
         let b = bounds(
@@ -1178,30 +958,21 @@ impl Parser {
             .into_iter()
             .map(|p| pt(combined, p)),
         );
-        let subtype = edge(NodeData::PdfFormSubtype(ir::DataPdfFormSubtype {
-            pdf_xobj_form: Some(edge(NodeData::PdfXobjForm(ir::DataPdfXobjForm {
-                xref_id: Some(xref),
-                do_args: Some(name.into()),
-            }))),
-            ..Default::default()
-        }));
-        let gs = self.graphic(snap, true, Some(ctm), clips, extra, false);
+        let gs = self.graphic(snap, Some(ctm));
         let order = self.order();
-        self.page.pdf_form.push(
-            self.table
-                .attach(Node::new(NodeData::PdfForm(ir::DataPdfForm {
-                    r#box: Some(box_edge(b)),
-                    graphic_state: Some(gs),
-                    pdf_matrix: Some(matrix_edge(ctm)),
-                    pdf_affine_transform: Some(affine(ctm)),
-                    pdf_form_subtype: Some(subtype),
-                    xobj_id: Some(xid),
-                    ctm: py_matrix(ctm),
-                    render_order: Some(order),
-                    form_type: Some(kind.into()),
-                    ..Default::default()
-                }))),
-        );
+        self.forms.push(ir::ParserFormInstance::new(
+            to_bbox(b),
+            gs,
+            clip_id,
+            text_clip,
+            to_pdf_matrix(ctm),
+            ir::FormPayload::XobjRef {
+                name: name.into(),
+                target_xobj_id,
+            },
+            to_render_scope(xid),
+            ir::RenderOrder::Original { order, sub: 0 },
+        ));
         Ok(())
     }
     pub(super) fn inline_image(
@@ -1209,73 +980,61 @@ impl Parser {
         ctm: Matrix,
         xid: i64,
         snap: &Snapshot,
-        clips: Option<&ClipList>,
+        clip_id: Option<ir::ClipId>,
         params: &[(String, Token)],
         data: &[u8],
     ) -> Result<()> {
-        let image_parameters = format!(
-            "{{{}}}",
-            params
-                .iter()
-                .map(|(k, v)| format!("{}: {}", json_string(k), inline_json(v)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        let structured_params = params
+            .iter()
+            .map(|(k, v)| (tokens::decode_name(k), token_to_inline_value(v)))
+            .collect();
         let b = bounds(
             [[0., 0.], [1., 0.], [0., 1.], [1., 1.]]
                 .into_iter()
                 .map(|p| pt(ctm, p)),
         );
-        let gs = self.graphic(snap, true, Some(ctm), clips, None, false);
+        let gs = self.graphic(snap, Some(ctm));
         let order = self.order();
-        let subtype = edge(NodeData::PdfFormSubtype(ir::DataPdfFormSubtype {
-            pdf_inline_form: Some(edge(NodeData::PdfInlineForm(ir::DataPdfInlineForm {
-                form_data: Some(base64(data)),
-                image_parameters: Some(image_parameters),
-            }))),
-            ..Default::default()
-        }));
-        self.page.pdf_form.push(
-            self.table
-                .attach(Node::new(NodeData::PdfForm(ir::DataPdfForm {
-                    r#box: Some(box_edge(b)),
-                    graphic_state: Some(gs),
-                    pdf_matrix: Some(matrix_edge(ctm)),
-                    pdf_affine_transform: Some(affine(ctm)),
-                    pdf_form_subtype: Some(subtype),
-                    xobj_id: Some(xid),
-                    ctm: py_matrix(ctm),
-                    render_order: Some(order),
-                    form_type: Some("image".into()),
-                    ..Default::default()
-                }))),
-        );
+        self.forms.push(ir::ParserFormInstance::new(
+            to_bbox(b),
+            gs,
+            clip_id,
+            None,
+            to_pdf_matrix(ctm),
+            ir::FormPayload::InlineImage {
+                params: structured_params,
+                data: data.to_vec(),
+            },
+            to_render_scope(xid),
+            ir::RenderOrder::Original { order, sub: 0 },
+        ));
         Ok(())
     }
 }
 
-#[cfg(test)]
-mod projection_tests;
-fn path_edge(op: &str, x: Option<f64>, y: Option<f64>, has: bool) -> Edge {
-    edge(NodeData::PdfPath(ir::DataPdfPath::new(
-        x,
-        y,
-        Some(op.into()),
-        Some(has),
-    )))
+fn token_to_inline_value(token: &Token) -> ir::InlineImageValue {
+    match token {
+        Token::Int(n) => ir::InlineImageValue::Int(*n),
+        Token::Real(n) => ir::InlineImageValue::Real(*n),
+        Token::Name(n) => ir::InlineImageValue::Name(tokens::decode_name(n)),
+        Token::Str(bytes, _) => ir::InlineImageValue::Bytes(bytes.clone()),
+        Token::Array(items) => {
+            ir::InlineImageValue::Array(items.iter().map(token_to_inline_value).collect())
+        }
+        Token::Dict(entries) => ir::InlineImageValue::Dict(
+            entries
+                .iter()
+                .map(|(k, v)| (tokens::decode_name(k), token_to_inline_value(v)))
+                .collect(),
+        ),
+        Token::Word(w) => ir::InlineImageValue::Keyword(w.clone()),
+        Token::Inline(..) => ir::InlineImageValue::Keyword(token.pdf()),
+    }
 }
-fn matrix_edge(m: Matrix) -> Edge {
-    edge(NodeData::PdfMatrix(ir::DataPdfMatrix {
-        a: Some(m[0]),
-        b: Some(m[1]),
-        c: Some(m[2]),
-        d: Some(m[3]),
-        e: Some(m[4]),
-        f: Some(m[5]),
-    }))
-}
+
 // Compensated sum of two squares, followed by a square-root correction.
 // Python math.hypot uses compensated arithmetic rather than the platform hypot.
+#[cfg(test)]
 fn python_hypot(a: f64, b: f64) -> f64 {
     let max = a.abs().max(b.abs());
     if a.is_infinite() || b.is_infinite() {
@@ -1300,101 +1059,6 @@ fn python_hypot(a: f64, b: f64) -> f64 {
     let correction = h.mul_add(-h, sum) + error;
     (h + correction / (2. * h)) / scale
 }
-fn affine(m: Matrix) -> Edge {
-    let [a, b, c, d, e, f] = m;
-    let sx = python_hypot(a, b);
-    let det = a * d - c * b;
-    let (sy, shear, rotation) = if sx < 1e-12 {
-        let sy = python_hypot(c, d);
-        (if det < 0. { -sy } else { sy }, 0., 0.)
-    } else {
-        let (rx, ry) = (a / sx, b / sx);
-        let mut shear = rx * c + ry * d;
-        let mut sy = python_hypot(c - shear * rx, d - shear * ry);
-        if det < 0. {
-            sy = -sy;
-            shear = -shear
-        }
-        (sy, shear, b.atan2(a))
-    };
-    edge(NodeData::PdfAffineTransform(ir::DataPdfAffineTransform {
-        translation_x: Some(e),
-        translation_y: Some(f),
-        rotation: Some(rotation),
-        scale_x: Some(sx),
-        scale_y: Some(sy),
-        shear: Some(shear),
-    }))
-}
 fn is_space(s: &str) -> bool {
     crate::valid_text::is_space(s)
 }
-fn json_string(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if c < ' ' || c as u32 >= 128 => {
-                for u in c.encode_utf16(&mut [0; 2]) {
-                    out.push_str(&format!("\\u{u:04x}"))
-                }
-            }
-            _ => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-fn inline_json(token: &Token) -> String {
-    match token {
-        Token::Int(n) => n.to_string(),
-        Token::Real(n) => crate::python_float_str(*n),
-        Token::Array(v) => format!(
-            "[{}]",
-            v.iter().map(inline_json).collect::<Vec<_>>().join(", ")
-        ),
-        Token::Dict(v) => format!(
-            "{{{}}}",
-            v.iter()
-                .map(|(k, v)| format!("{}: {}", json_string(k), inline_json(v)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Token::Word(s) if ["true", "false", "null"].contains(&s.as_str()) => s.clone(),
-        Token::Str(bytes, _) => json_string(&format!(
-            "<{}>",
-            bytes.iter().map(|x| format!("{x:02X}")).collect::<String>()
-        )),
-        _ => json_string(&token.pdf()),
-    }
-}
-fn base64(data: &[u8]) -> String {
-    let a = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut s = String::new();
-    for b in data.chunks(3) {
-        let n = ((b[0] as u32) << 16)
-            | ((b.get(1).copied().unwrap_or(0) as u32) << 8)
-            | b.get(2).copied().unwrap_or(0) as u32;
-        s.push(a[((n >> 18) & 63) as usize] as char);
-        s.push(a[((n >> 12) & 63) as usize] as char);
-        s.push(if b.len() > 1 {
-            a[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        s.push(if b.len() > 2 {
-            a[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    s
-}
-#[cfg(test)]
-mod hypot_tests;
