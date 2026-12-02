@@ -35,7 +35,7 @@ jobs:
           python-version: "3.12"
           enable-cache: auto
           prune-cache: true
-          cache-dependency-glob: "uv.lock"
+          cache-dependency-glob: "pyproject.toml"
           activate-environment: true
 
       - name: Install dependencies

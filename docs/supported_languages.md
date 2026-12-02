@@ -1,3 +1,5 @@
+> **Language**: **English** | [简体中文](https://github.com/funstory-ai/BabelDOC/blob/main/docs/supported_languages.zh.md)
+
 # Supported Languages
 
 For languages in the table below that do not rely on ligature support, BabelDOC provides good support. For languages

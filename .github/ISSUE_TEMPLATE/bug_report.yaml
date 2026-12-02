@@ -1,108 +1,76 @@
-name: "🐞 Bug Report"
-description: Create a report to help us improve
-labels: ['bug']
+name: "🐞 Bug Report / 问题反馈"
+description: "Report a PDF parsing, layout, translation, or rendering issue / 反馈 PDF 解析、版面、翻译或渲染问题"
+labels: ["bug"]
 body:
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: Before you submit
-      options:
-        - label: I have searched existing issues
-          required: true
-        - label: I spent at least 5 minutes investigating and preparing this report
-          required: true
-        - label: I confirmed this is not caused by a network issue
-          required: true
-        - label: I have fully read and understood the [README](https://github.com/funstory-ai/BabelDOC/blob/main/README.md)
-          required: true
-        - label: I am certain that this issue is with BabelDOC itself and can be reproduced through the BabelDOC cli
-          required: true
-        - label: I have uploaded the original file, or confirmed that this issue is unrelated to the original file
-          required: true
-        - label: I have uploaded the log.
-          required: true
-        - label: I confirm that the latest version of BabelDOC is being used.
-          required: true
-        - label: I am aware that the issue section of this project is only for submitting bugs that are clearly related to the BabelDOC core, with complete reproduction steps and relevant logs attached.** Otherwise, issues will be closed directly.
-          required: true
-
   - type: markdown
     attributes:
       value: |
-        Thank you for using **BabelDOC** and helping us improve it! 🙏
-        Please confirm again that the above checklist items have been carefully executed! (If you have not carefully executed them, the issue will be closed directly without any response)
+        **English**
 
-        Please also note:
-        - If you are using a downstream project like pdf2zh-next, please submit an issue directly to the downstream application. Only when you confirm that this issue is a problem with the core library of BabelDOC, submit this issue.
-        - The CLI is only used for debugging purposes, we do not provide any technical support for CLI usage.
+        **Core PDF translation and rendering engine bugs are welcome directly here** — whether you encountered the issue through Immersive Translate, PDFMathTranslate-next, a Zotero plugin, or direct library usage. You do not need to reproduce the problem with the `babeldoc` CLI first.
 
-  - type: markdown
-    attributes:
-      value: |
-        Please note! Users of immersive translate online services should contact customer service and provide their translation ID. **Feedback related to online services is not handled here.**
+        - **UI, deployment, account, billing, or plugin-shell issues** are handled faster by the corresponding project or support channel: [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next/issues) (self-hosted WebUI/CLI/translators), [zotero-pdf2zh](https://github.com/guaguastandup/zotero-pdf2zh/issues) or [zotero-immersivetranslate](https://github.com/immersive-translate/zotero-immersivetranslate/issues) (Zotero plugins), or Immersive Translate customer support (online service account/quota/UI).
+        - **All we really need to start**: the original PDF (or a public link), the affected page number(s), and a brief description of what looks wrong. Everything else below is optional.
+        - **Privacy & credentials**: Please do not attach private, confidential, or non-public copyrighted PDFs, and redact API keys or credentials before pasting logs.
+        - **Please do not upload multi-gigabyte `--capture-stages` snapshots**; keep stage-capture archives local and share only a short summary if you investigated locally.
+
+        ---
+
+        **中文**
+
+        **核心 PDF 翻译与渲染引擎问题都欢迎直接在此提交**——无论来自沉浸式翻译、PDFMathTranslate-next、Zotero 插件还是直接调用 Python 库，均无需先用 `babeldoc` 命令行复现。
+
+        - **界面、部署、账号、计费或插件外壳问题**请前往对应项目或支持渠道，处理会更快：[PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next/issues)（自部署 WebUI / CLI / 翻译服务）、[zotero-pdf2zh](https://github.com/guaguastandup/zotero-pdf2zh/issues) 或 [zotero-immersivetranslate](https://github.com/immersive-translate/zotero-immersivetranslate/issues)（Zotero 插件），或沉浸式翻译官方客服（在线服务账号 / 额度 / 界面）。
+        - **最核心的起步信息**：原文 PDF（或公开链接）、出问题的页码，以及简短的现象说明；下面其余栏目均为选填。
+        - **隐私与凭据**：请勿上传涉密、个人隐私或未获授权公开的 PDF，粘贴日志前请先去除 API Key 等凭据信息。
+        - **请勿上传动辄数 GB 的 `--capture-stages` 阶段快照**：若已在本地排查，请把快照留在本地，在这里附简短结论即可。
 
   - type: textarea
-    id: environment
+    id: input_pdf
     attributes:
-      label: Environment
-      description: Provide your system details (required)
-      value: |
-        - OS:
-        - Python:
-        - BabelDOC:
-      render: markdown
+      label: "Original PDF (or public link) and affected page(s) / 原文 PDF（或公开链接）与问题页码"
+      description: |-
+        Drag and drop the original PDF here or paste a public URL (for example, an arXiv link), and note which page number(s) show the issue. If the PDF cannot be shared publicly, describe the page layout or attach screenshots and note the sharing limit.
+
+        直接将原文 PDF 拖入此处或粘贴公开链接（例如 arXiv 链接），并注明出问题的页码。如果文件不便公开分享，请描述页面排版或附上截图，并注明不便公开。
+      placeholder: |-
+        Example: https://arxiv.org/pdf/2301.00001.pdf (or attached PDF), page 5
+        示例：https://arxiv.org/pdf/2301.00001.pdf（或直接拖入附件 PDF），第 5 页
     validations:
       required: true
 
   - type: textarea
-    id: describe
+    id: symptom
     attributes:
-      label: Describe the bug
-      description: A clear and concise description of what the bug is.
+      label: "What looks wrong? / 哪里看起来不对？"
+      description: |-
+        Briefly describe what happened compared to what you expected (for example: missing formula line, garbled copied text, wrong reading order, overlapping layout, or crash). Screenshots or translated output PDFs are welcome.
+
+        简要说明实际结果与预期哪里不符（例如：公式缺行、复制文字乱码、阅读顺序错乱、排版重叠或运行崩溃）。欢迎附截图或译文 PDF。
+      placeholder: |-
+        Example: On page 5, the second line of equation (3) disappears in the translated PDF.
+        示例：第 5 页公式 (3) 的第二行在译文 PDF 中消失了。
     validations:
       required: true
 
   - type: textarea
-    id: reproduce
+    id: context
     attributes:
-      label: Steps to Reproduce
-      description: Help us reproduce the issue. Issues that do not provide reproduction steps will be closed directly.
-      value: |
-        1. Go to '...'
-        2. Click on '...'
-        3. See error
+      label: "Where did you run BabelDOC? (Optional) / 使用入口与环境（选填）"
+      description: |-
+        Optional: which tool or service produced the output (for example: PDFMathTranslate-next, Immersive Translate, Zotero plugin, or BabelDOC version / OS / Python) and any non-default options if you know them.
+
+        选填：该译文来自哪个工具或服务（例如 PDFMathTranslate-next、沉浸式翻译、Zotero 插件，或 BabelDOC 版本 / 操作系统 / Python 版本），以及你了解的非默认参数。
     validations:
       required: false
 
   - type: textarea
-    id: expected
+    id: extra
     attributes:
-      label: Expected Behavior
-      description: What did you expect to happen?
-    validations:
-      required: false
+      label: "Logs, diagnosis, or patch notes (Optional) / 日志、排查记录或修复思路（选填）"
+      description: |-
+        Optional: error logs, screenshots, local stage-debugging notes, or a small patch idea if you already investigated. Not required to open an issue.
 
-  - type: textarea
-    id: logs
-    attributes:
-      label: Relevant Log Output or Screenshots
-      description: Copy and paste any logs or attach screenshots. This will be formatted automatically.
-      render: text
-    validations:
-      required: false
-
-  - type: textarea
-    id: pdf
-    attributes:
-      label: Original PDF File
-      description: Upload the input PDF if applicable. (Issues related to specific PDFs but without uploaded files will be closed directly.)
-    validations:
-      required: false
-
-  - type: textarea
-    id: others
-    attributes:
-      label: Additional Context
-      description: Anything else we should know?
+        选填：报错日志、截图、本地阶段排查记录或修复思路（若已自行排查）。提交 Issue 不要求填写此项。
     validations:
       required: false

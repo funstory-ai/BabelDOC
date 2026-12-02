@@ -1,62 +1,30 @@
-# Logs
-web/logs
-web/*.log
-web/npm-debug.log*
-web/yarn-debug.log*
-web/yarn-error.log*
-web/pnpm-debug.log*
-web/lerna-debug.log*
-
-web/node_modules
-web/dist
-web/dist-ssr
-web/*.local
-
-memray*
-**/*.so
-*.pdf
-*.docx
-*.json
-!scripts/experiment_gateway/tests/fixtures/*.json
-**/*.pyc
-.venv
-.idea
-*.egg-info
-.DS_Store
-.vscode
-__pycache__
-.ruff_cache
-.tmp
-yadt.toml
-yadt.toml*
-examples/
-/make_gif.py
-/dist
-.cache
-.cursor/rules/_*.mdc
-/.cursor
-/xnotes
-/docs/workflow-rules.md
-babeldoc/format/txt
-/profile.svg
-
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+.ruff_cache/
+.pytest_cache/
+.cache/
 
 # uv
 uv.lock
-
-/.claude
-babeldoc/format/playground
-temp.jpg
-.serena
-.codex
-.repomap.tags.cache.v1/
-
 
 # Rust build output
 rust/**/target/
 /rust/target/
 
-# Non-secret operator input example is part of the experiment contract.
-!scripts/experiments/settings.example.json
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
 
-!scripts/rust_parser_diff/reference_sources.json
+# Local test outputs & scratch
+.tmp/
+*.pdf
+!examples/ci/test.pdf

@@ -22,9 +22,7 @@
 site_name: BabelDOC
 site_url: https://funstory-ai.github.io/BabelDOC/
 site_author: funstory.ai
-site_description: >-
-  Write your documentation in Markdown and create a professional static site in
-  minutes – searchable, customizable, in 60+ languages, for all devices
+site_description: BabelDOC — Yet Another Document Translator (PDF translation engine)
 
 # Repository
 repo_name: funstory-ai/BabelDOC
@@ -97,6 +95,30 @@ theme:
 plugins:
   - search:
       separator: '[\s\u200b\-_,:!=\[\]()"`/]+|\.(?!\d)|&[lg]t;|(?!\b)(?=[A-Z][a-z])'
+  - i18n:
+      docs_structure: suffix
+      fallback_to_default: true
+      reconfigure_material: true
+      reconfigure_search: true
+      languages:
+        - locale: en
+          default: true
+          name: English
+          build: true
+        - locale: zh
+          name: 简体中文
+          build: true
+          site_description: "BabelDOC — PDF 文档翻译引擎文档"
+          nav_translations:
+            Home: 首页
+            Supported Languages: 支持语言
+            Development: 开发指南
+            Architecture & Local Build: 架构与本地构建
+            Intro To PDF Object: PDF 对象简介
+            Community: 社区
+            Code of Conduct: 行为准则
+            Contributing: 贡献指南
+            Contributor Reward: 贡献者奖励
   - minify:
       minify_html: true
   - git-authors
@@ -115,6 +137,10 @@ extra:
 
 # Extensions
 markdown_extensions:
+  - toc:
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
   - github-callouts
   - markdown_include.include
   - pymdownx.highlight:
@@ -123,31 +149,27 @@ markdown_extensions:
       pygments_lang_class: true
   - pymdownx.inlinehilite
   - pymdownx.snippets
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - def_list
   - pymdownx.tasklist:
       custom_checkbox: true
 not_in_nav: |
   /tutorials/**/*.md
 exclude_docs: |
+  /README.md
+  /README.zh.md
   /release-notes/**/*.md
 
 # Page tree
 nav:
   - Home: index.md
   - Supported Languages: supported_languages.md
-  - API:
-    - Async Translation API: ImplementationDetails/AsyncTranslate/AsyncTranslate.md
-  - Implementation Details:
-    - ImplementationDetails/README.md
-    - PDF Parsing: ImplementationDetails/PDFParsing/PDFParsing.md
-    - Layout Parser(.py): https://github.com/funstory-ai/BabelDOC/blob/main/babeldoc/format/pdf/document_il/midend/layout_parser.py
-    - Paragraph Finding: ImplementationDetails/ParagraphFinding/ParagraphFinding.md
-    - Styles and Formulas: ImplementationDetails/StylesAndFormulas/StylesAndFormulas.md
-    - IL Translator: ImplementationDetails/ILTranslator/ILTranslator.md
-    - Typesetting: ImplementationDetails/Typesetting/Typesetting.md
-    - Font Mapper(.py): https://github.com/funstory-ai/BabelDOC/blob/main/babeldoc/format/pdf/document_il/utils/fontmap.py
-    - PDF Creation: ImplementationDetails/PDFCreation/PDFCreation.md
+  - Development:
+    - Architecture & Local Build: DEVELOPMENT.md
     - Intro To PDF Object: intro-to-pdf-object.md
   - Community:
     - Code of Conduct: CODE_OF_CONDUCT.md

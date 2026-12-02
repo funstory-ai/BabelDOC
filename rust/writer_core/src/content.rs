@@ -341,12 +341,6 @@ fn append_fmt(out: &mut Vec<u8>, args: std::fmt::Arguments<'_>) {
     std::fmt::write(&mut FmtBytes(out), args).expect("writing to Vec<u8> cannot fail");
 }
 
-#[cfg(test)]
-fn append_graphic_state(out: &mut Vec<u8>, state: &str) {
-    out.extend_from_slice(state.as_bytes());
-    out.extend_from_slice(b" \n");
-}
-
 fn append_fixed_compact(out: &mut Vec<u8>, n: f64, decimals: usize) {
     if n.is_nan() {
         out.extend_from_slice(b"nan");
@@ -518,12 +512,6 @@ fn append_character_glyph_bytes(out: &mut Vec<u8>, id: i64, width: usize) {
     out.push(b'<');
     append_hex_id(out, id, width);
     out.extend_from_slice(b"> Tj ET");
-}
-
-#[cfg(test)]
-fn append_character_glyph(out: &mut Vec<u8>, id: i64, width: usize) {
-    append_character_glyph_bytes(out, id, width);
-    out.extend_from_slice(b" Q \n");
 }
 
 pub fn number(n: f64, upper: bool) -> String {

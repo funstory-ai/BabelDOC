@@ -1,92 +1,95 @@
-# BabelDOC/PDFMathTranslate/OneAIFW 贡献者奖励规则
+# BabelDOC / PDFMathTranslate / OneAIFW Contributor Reward Program
 
-## 月度活跃贡献者奖励规则
+> **Language**: **English** | [简体中文](https://github.com/funstory-ai/BabelDOC/blob/main/docs/CONTRIBUTOR_REWARD.zh.md)
 
-### 一、资格标准
-#### **贡献类型要求**
-   - 需提交 **至少 1 个有效 PR**（Pull Request），或进行 **PR 审核、文档编写** 等贡献。
-   - 有效贡献定义：
-     - 非简单的文档错别字修复
-     - 非简单的代码格式化调整（如仅调整缩进、空格等）
-     - 需做出实质性贡献（如功能开发、Bug 修复、性能优化、架构调整、技术文档编写、PR 审核等）
-   - 示例合格贡献：新增功能模块、修复逻辑错误、优化算法效率、编写技术文档等
+## Monthly Active Contributor Reward Rules
 
-#### **时间范围**
-   - 每月 1 日至月末最后一天合并的 PR 计入当月统计
+### 1. Eligibility Criteria
 
-### 二、申请流程
-#### **申请条件**
-   - PR 需被成功合并至以下几个仓库：
-     1. [funstory-ai/BabelDOC](https://github.com/funstory-ai/BabelDOC/pulls) 仓库
-     2. [PDFMathTranslate-next/PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next) 的主分支。
-     3. [guaguastandup/zotero-pdf2zh](https://github.com/guaguastandup/zotero-pdf2zh) 的主分支
-     4. [funstory-ai/aifw](https://github.com/funstory-ai/aifw) 的主分支
-   - 若目标为 [funstory-ai/BabelDOC](https://github.com/funstory-ai/BabelDOC/pulls) 的 PR 未被合并，但被维护者认定为有价值的概念验证，同样符合条件。
-   - 审核 PR、撰写 wiki 等贡献也必须是以上两个仓库。
-   - 同一贡献者每月仅可申请一次（无论提交 PR 数量）
-   - 同一贡献者每月最多可以获得 1 个兑换码
-   - 对于 PR，只有发起者可以申请兑换码
-   - 仅可使用当月的贡献申请兑换码（特殊情况请联系 aw@funstory.ai 说明）
+#### **Contribution Requirements**
+- Submit **at least 1 valid PR** (Pull Request), or make qualifying contributions such as **PR reviews** or **documentation writing**.
+- What counts as a valid contribution:
+  - Not a trivial typo fix in documentation
+  - Not a trivial code formatting change (such as indentation or whitespace-only edits)
+  - Must provide substantive value (such as feature development, bug fixes, performance optimizations, architectural improvements, technical documentation, or PR reviews)
+- Examples of qualifying contributions: adding a new feature module, fixing a logic bug, optimizing algorithm efficiency, writing technical documentation, etc.
 
-#### **申请方式**
-   - 发送邮件至 **aw@funstory.ai**
-   - 邮件标题格式：`[贡献者会员兑换码申请] GitHub用户名-月份`（例：`[贡献者会员兑换码申请] awwaawwa-2024-07`）
-   - 邮件正文需包含：
-     - GitHub 用户名
-     - 合并 PR 的完整链接
-   - 附件要求：
-     - PR 页面完整截图（需包含合并状态、仓库名称及点击头像后弹出来的侧边栏，如下图所示）
+#### **Qualifying Period**
+- Pull requests merged between the 1st and the last day of a calendar month count toward that month. For an unmerged proof-of-concept (PoC) PR or an issue patch recognized by maintainers, the contribution counts toward either the month of the maintainer's confirmation reply or the month in which the corresponding feature/fix is released.
+
+### 2. Application Process
+
+#### **Eligibility Conditions**
+- Pull requests must be merged into one of the following repositories:
+  1. [funstory-ai/BabelDOC](https://github.com/funstory-ai/BabelDOC/pulls)
+  2. The main branch of [PDFMathTranslate-next/PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next)
+  3. The main branch of [guaguastandup/zotero-pdf2zh](https://github.com/guaguastandup/zotero-pdf2zh)
+  4. The main branch of [funstory-ai/aifw](https://github.com/funstory-ai/aifw)
+- If a PR submitted to [funstory-ai/BabelDOC](https://github.com/funstory-ai/BabelDOC) is not merged, it still qualifies if maintainers recognize it as a valuable proof of concept (PoC); providing a substantive patch in an issue that is recognized by maintainers also qualifies.
+- Other contributions such as PR reviews and wiki writing must also take place in the eligible repositories listed above.
+- Each contributor may apply only once per month (regardless of the number of PRs submitted).
+- Each contributor may receive at most 1 redemption code per month.
+- For a PR or issue patch, only the author who opened/submitted it may apply for the redemption code.
+- Only contributions from the current month may be used to apply (for special circumstances, please email `aw@funstory.ai` to explain).
+
+#### **How to Apply**
+- Send an email to **aw@funstory.ai**
+- Required email subject format: ``[贡献者会员兑换码申请] <GitHubUsername>-<YYYY-MM>`` (example: ``[贡献者会员兑换码申请] awwaawwa-2024-07``)
+  - Keep the exact Chinese prefix `[贡献者会员兑换码申请]` verbatim — it is matched automatically by the maintainer's email filter.
+- Email body must include:
+  - Your GitHub username
+  - Full URL of the merged PR (or, for a maintainer-recognized unmerged PoC PR or issue patch, the full URL of the corresponding PR or issue)
+- Attachment requirement:
+  - A full-page screenshot of the PR or issue page (for a merged PR, include the merged status, repository name, and the account sidebar opened by clicking your avatar, as shown below; for an unmerged PoC PR or issue patch, capture the page showing the maintainer's confirmation reply, repository name, and the account sidebar opened by clicking your avatar)
 
 > [!IMPORTANT]
 >
-> 不满足上述格式要求的邮件会被直接忽略！
+> Emails that do not follow the format requirements above will be ignored automatically!
 
-![附件示例](https://s.immersivetranslate.com/assets/r2-uploads/images/babeldoc-contributor_reward_example.png)
+![Attachment Example](https://s.immersivetranslate.com/assets/r2-uploads/images/babeldoc-contributor_reward_example.png)
 
-#### **奖励说明**
-   - 奖励内容：[沉浸式翻译（Immersive Translate）](https://immersivetranslate.com/zh-Hans/pricing/)月度会员兑换码
-   - 兑换码使用：在[沉浸式翻译官网兑换页](https://immersivetranslate.com/zh-Hans/exchange)输入即可激活
-   - 会员权益：沉浸式翻译 Pro 会员一个月（详见[官网价格页](https://immersivetranslate.com/zh-Hans/pricing/)说明）
-   - 兑换码为专属福利，不可转让
+#### **Reward Details**
+- Reward: Monthly Pro membership redemption code for [Immersive Translate](https://immersivetranslate.com/zh-Hans/pricing/)
+- How to redeem: Enter the code on the [Immersive Translate redemption page](https://immersivetranslate.com/zh-Hans/exchange) to activate
+- Membership benefits: One month of Immersive Translate Pro membership (see the [official pricing page](https://immersivetranslate.com/zh-Hans/pricing/) for details)
+- Redemption codes are personal rewards and non-transferable
 
-### 三、审核与发放
-#### **审核周期**
-   - 我们会尽力在收到申请邮件后 1 个工作日内完成审核
-   - 审核时间可能因申请数量、审核复杂度等因素有所延长
-   - 审核通过后，兑换码将通过邮件方式发送
-   - 若审核未通过，我们会通过邮件说明原因
+### 3. Review and Delivery
 
-#### **兑换码规则**
-   - 使用方式：[官网兑换页](https://immersivetranslate.com/zh-Hans/exchange)输入兑换码激活
-   - 权益内容：月度会员（具体权益见[官网价格页](https://immersivetranslate.com/zh-Hans/pricing/)说明）
-   - 不可转让
+#### **Review Timeline**
+- We aim to complete review within 1 business day of receiving your application email.
+- Review time may be extended depending on application volume or review complexity.
+- Once approved, the redemption code will be sent via email.
+- If an application is not approved, we will explain the reason via email.
 
-### 四、注意事项
-#### **禁止行为**
-   - 将完整功能拆分为多个无关 PR 提交
-   - 提交质量不合格或具有潜在危害的代码
-   - 提供虚假或误导性的申请材料
+#### **Redemption Code Rules**
+- Activation: Enter the redemption code on the [official redemption page](https://immersivetranslate.com/zh-Hans/exchange).
+- Benefits: Monthly Pro membership (see the [official pricing page](https://immersivetranslate.com/zh-Hans/pricing/) for full details).
+- Non-transferable.
 
-#### **特别说明**
-   - funstory.ai 保留对贡献价值的评估权、规则的最终解释权等所有必要权利
-   - 规则如有实质性更新（格式调整等除外），将提前 1 天在 [BabelDOC GitHub PR](https://github.com/funstory-ai/BabelDOC/pulls) 公告
-   - 过期未使用的兑换码不予补发
-   - 自 2025 年 2 月 1 日起的贡献可以申请兑换码
-   - 为了确认您是 Pull Request (PR) 的发起者，防止他人冒领，我们可能会要求您使用发起者账号在 PR 下方留言指定的随机数字。
+### 4. Notes and Policies
 
-## 常见问题解答（FAQ）
+#### **Prohibited Conduct**
+- Splitting a single complete feature into multiple unrelated PRs
+- Submitting low-quality or potentially harmful code
+- Providing false or misleading application materials
 
-**Q：如何判断文档翻译贡献是否有效？**
+#### **Special Notes**
+- funstory.ai reserves all necessary rights, including evaluating the value of contributions and final interpretation of these rules.
+- Any substantive updates to these rules (excluding formatting adjustments) will be announced 1 day in advance via [BabelDOC GitHub PRs](https://github.com/funstory-ai/BabelDOC/pulls).
+- Expired, unused redemption codes will not be reissued.
+- Contributions made on or after February 1, 2025 are eligible to apply for redemption codes.
+- To verify that you are the author of a Pull Request (PR) and prevent impersonation, we may ask you to post a specified random number as a comment on the PR using the author's GitHub account.
 
-A：系统性的人工翻译（如完整章节的翻译并经过人工校对）视为有效贡献。零散段落翻译或仅依赖机器翻译的内容不计入有效贡献。
+## Frequently Asked Questions (FAQ)
 
-**Q：兑换码过期了可以补发吗？**
+**Q: How do you judge whether a documentation translation contribution qualifies?**
 
-   A：为确保公平性，过期的兑换码将不予补发，请在有效期内及时使用。
+A: Systematic human translation (such as translating a complete chapter/section with human proofreading) counts as a valid contribution. Fragmented paragraph translations or output relying solely on machine translation do not qualify.
 
-**Q：为什么这个文档是中文的？**
+**Q: Can an expired redemption code be reissued?**
 
-A：因为目前应该是中文贡献者多吧，所以就先写中文的。后面再撰写英文版的。
+A: To keep the program fair, expired redemption codes will not be reissued. Please redeem your code before it expires.
 
 ---
-**规则公示**：本规则文档存放于 BabelDOC 仓库 [CONTRIBUTOR_REWARD.md](https://github.com/funstory-ai/BabelDOC/blob/main/docs/CONTRIBUTOR_REWARD.md)，并在 [Contributor Reward - BabelDOC](https://funstory-ai.github.io/BabelDOC/CONTRIBUTOR_REWARD/) 展示。
+**Policy Notice**: This policy document is maintained in the BabelDOC repository at [CONTRIBUTOR_REWARD.md](https://github.com/funstory-ai/BabelDOC/blob/main/docs/CONTRIBUTOR_REWARD.md) and published at [Contributor Reward - BabelDOC](https://funstory-ai.github.io/BabelDOC/CONTRIBUTOR_REWARD/).

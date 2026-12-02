@@ -1,188 +1,43 @@
 # Contributing to BabelDOC
 
-## How to contribute to BabelDOC
+> **Language**: **English** | [简体中文](https://github.com/funstory-ai/BabelDOC/blob/main/docs/CONTRIBUTING.zh.md)
 
-### **About Language**
+BabelDOC is an open-source PDF translation engine developed in a maintainer-led model. You can contribute at whatever depth fits your time — from sharing a single PDF page that broke, to narrowing down a root cause, to opening a small fix or proof-of-concept (PoC) pull request.
 
-- Issues can be in Chinese or English
-- PRs are limited to English
-- All documents are provided in English only
+Both human-written and AI-assisted contributions are welcome, and you do not need to disclose whether AI was used.
 
-### **Contribution policy**
+## Report a PDF engine bug with just the PDF, page number, and symptom
 
-BabelDOC is currently developed in a maintainer-led mode. Bug reports,
-reproducible PDFs, documentation fixes, and small compatibility fixes are
-welcome. For changes to parsing, rendering, translation, or service integration
-behavior, please open an issue for discussion before submitting a pull request.
+If a translated PDF has missing text, broken formulas, garbled copied characters, overlapping layout, or a crash, you can open a bug report directly in [Issues](https://github.com/funstory-ai/BabelDOC/issues/new?template=bug_report.yaml) (or open a blank issue if the form does not fit). Core PDF engine issues are welcome here regardless of which frontend or service produced the PDF — including Immersive Translate, [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next), Zotero plugins, or direct Python usage.
 
-Because the codebase is changing quickly, maintainers may rewrite contributed
-proof-of-concept patches from scratch before merging the underlying fix.
+- **Minimum useful report**: Attach the original PDF (or share a public link such as arXiv), specify which page number(s) show the issue, and briefly describe what looks wrong. You do not need to install Rust, reproduce the problem through the `babeldoc` CLI, or guess which internal stage failed.
+- **Helpful optional additions**: Screenshots, translated output PDFs, non-default options, logs, or a narrower diagnosis are all welcome if you already have them. If the original PDF cannot be shared publicly, describe the page structure or share screenshots and note the restriction rather than leaving the issue empty.
+- **Keep stage-capture dumps local**: If you run `--capture-stages` during local debugging, do not upload multi-gigabyte capture archives to GitHub issues.
+- **Frontend and service-shell issues**: Problems with self-hosted WebUI/CLI workflows or extra translators belong in [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next/issues); Zotero plugin issues belong in [zotero-pdf2zh](https://github.com/guaguastandup/zotero-pdf2zh/issues) or [zotero-immersivetranslate](https://github.com/immersive-translate/zotero-immersivetranslate/issues); online account, quota, or billing questions belong with Immersive Translate customer support.
 
-### **Did you find a bug?**
+## How maintainers develop BabelDOC and adopt community contributions
 
-- **Ensure the bug was not already reported** by searching on GitHub under [Issues](https://github.com/funstory-ai/BabelDOC/issues).
+Primary development takes place in a private repository, and the engine source tree is synced to `funstory-ai/BabelDOC` at release time (so a public checkout contains the engine source code without a `tests/` directory).
 
-Please pay special attention to:
+Because the private codebase moves quickly between public syncs, maintainers often port, adapt, or reimplement community patches and PoCs in the private repository rather than merging GitHub PRs directly.
 
-1. Known compatibility issues with pdf2zh - see [#20](https://github.com/funstory-ai/BabelDOC/issues/20) for details
-2. Reported edge cases and limitations from downstream applications - see [#23](https://github.com/funstory-ai/BabelDOC/issues/23) for discussion
+- **Attribution and release notes**: Adopted code, patches, and proofs of concept are credited in release commit trailers (`Co-authored-by:` where applicable) and in the handwritten release notes under [docs/release-notes/](https://github.com/funstory-ai/BabelDOC/tree/main/docs/release-notes). Impactful bug reports, reproductions, and root-cause analyses are credited in the release notes as well.
+- **Contributor rewards**: Immersive Translate sponsors monthly Pro membership redemption codes for active contributors, including authors of unmerged PoC pull requests or issue patches recognized by maintainers. See [CONTRIBUTOR_REWARD.md](CONTRIBUTOR_REWARD.md) for details.
+- **What lands most smoothly**: Focused bug fixes, targeted geometry/matching/encoding patches, concrete root-cause analyses with reproducible PDFs, and documentation improvements are the easiest for maintainers to verify and adopt.
+- **When to open an issue first**: Broad refactors or changes to core parsing, layout analysis, formula handling, translation orchestration, or PDF generation may conflict with ongoing internal work. Opening an issue (or using the [Feature Request](https://github.com/funstory-ai/BabelDOC/issues/new?template=feature_request.yaml) template) to align on the problem first saves time for both sides.
+- **Areas outside PR scope**: Maintainers do not accept PRs or feature requests for maintainer-only debugging surfaces (the bundled `babeldoc` CLI, the built-in `openai`-compatible connector, and `rpc_doclayout*` backends), prompt-only changes, end-user GUI features, or new layout accelerator backends outside `onnxruntime` (custom layout models can be passed at runtime via `TranslationConfig.doc_layout_model` in `babeldoc/format/pdf/translation_config.py`). For end-user workflows and additional translation services, see [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next).
 
-- If you're unable to find an open issue addressing the problem, [open a new one](https://github.com/funstory-ai/BabelDOC/issues/new?template=bug_report.md). Be sure to include a **title and clear description**, as much relevant information as possible.
+## Build locally, inspect stages, and submit a pull request
 
-### **If you wish to request changes or new features**
+If you want to inspect the pipeline, build a custom fork, or prepare a patch or PoC PR:
 
-- Suggest your change in the [Issues](https://github.com/funstory-ai/BabelDOC/issues/new?template=feature_request.md) section.
+- **Build, architecture map, and local verification**: See [DEVELOPMENT.md](DEVELOPMENT.md) for Python + Rust (`1.100.1` / `maturin==1.15.0`) build instructions (including the Windows MSVC `freetype-sys` workaround), the Python/Rust stage architecture, `--debug` / `--capture-stages` inspection, and real-PDF verification steps.
+- **Working with coding agents**: See [AGENTS.md](https://github.com/funstory-ai/BabelDOC/blob/main/AGENTS.md) at the repository root for agent-oriented repository navigation and troubleshooting notes.
+- **Language**: Issues can be written in Chinese or English. Pull request descriptions, commit messages, and code comments should be in English.
+- **Commits and linting**: Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) (for example, `fix(parser): handle Type0 descendant fallback`). Run `uv run ruff check .` before opening a PR when touching Python files, and use structured logging (`logger.debug(...)`) rather than `print()`.
+- **Verification in PR descriptions**: Because the public repository has no `tests/` directory, verify your change on a real PDF that exhibits the problem and include the triggering input (or public link), page number(s), command/config used, and before/after visual output in the PR description.
 
-### **If you wish to add more translators**
+## Contact and Code of Conduct
 
-- This project is not intended for direct end-user use, and the supported translators are mainly for debugging purposes. Unless it clearly helps with development and debugging, PRs for directly adding translators will not be accepted.
-- You can directly use [PDFMathTranslate](https://github.com/PDFMathTranslate/PDFMathTranslate) to get support for more translators.
-
-### **If you want to add new accelerator support for the layout model**
-
-- This project only plans to support various accelerators through onnxruntime. Please submit your accelerator support directly to onnxruntime.
-
-- Additionally, [translation_config.py](https://github.com/funstory-ai/BabelDOC/blob/9e5be3a05c15ecae98024ba695e4a2db1412c062/babeldoc/translation_config.py#L41) shows that the layout model implementation actually used in this project is passed in from outside. You can implement a layout model class according to the relevant interface, and then pass it through this parameter at runtime.
-
-### **If you wish to contribute to BabelDOC**
-
-> [!TIP]
->
-> If you have any questions about the source code or related matters, please contact the maintainer at aw@funstory.ai .
-> 
-> You can also raise questions in [Issues](https://github.com/funstory-ai/BabelDOC/issues).
-> 
-> You can contact the maintainers in the pdf2zh discussion group.
-> 
-> In addition, we do not accept PRs involving the following changes:
-> 1. PRs that modify prompts.
-> 2. Adding GUI or other features directly targeting end users to this project. (Exceptions granted by maintainers in issues are excluded.)
-> 3. PRs that do not comply with this specification.
-> 4. Other PRs that maintainers deem inappropriate.
->
-> **This project cannot accept all PRs. We recommend that you discuss with the maintainers via [Issue](https://github.com/funstory-ai/BabelDOC/issues) before submitting a PR.**
-
-[//]: # (> We welcome pull requests and will review your contributions.)
-
-
-1. Fork this repository and clone it locally.
-2. Use `doc/deploy.sh` to set up the development environment.
-3. Create a new branch and make code changes on that branch. `git checkout -b feature/<feature-name>`
-4. Perform development and ensure the code meets the requirements.
-
-5. Commit your changes to your new branch.
-
-```
-git add .
-
-git commit -m "<semantic commit message>"
-```
-
-5. Push to your repository: `git push origin feature/<feature-name>`.
-
-6. Create a PR on GitHub and provide a detailed description.
-
-7. Ensure all automated checks pass.
-
-#### Basic Requirements
-
-##### Workflow
-
-1. Please create a fork on the main branch and develop on the forked branch.
-
-- When submitting a Pull Request (PR), please provide detailed descriptions of the changes.
-
-- If the PR fails automated checks (showing checks failed and red cross marks), please review the corresponding details and modify the submission to ensure the new PR passes automated checks.
-
-2. Development and Testing
-
-- Use the `uv run BabelDOC` command for development and testing.
-
-- When you need print log, please use `log.debug()` to print info. **DO NOT USE `print()`**
-
-- Code formatting
-
-3. Dependency Updates
-
-- If new dependencies are introduced, please update the dependency list in pyproject.toml accordingly.
-
-- It is recommended to use the `uv add` command for adding dependencies.
-
-4. Documentation Updates
-
-- If new command-line options are added, please update the command-line options list in README.md accordingly.
-
-5. Commit Messages
-
-- Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), for example: feat(translator): add openai.
-
-6. Coding Style
-
-- Please ensure submitted code follows basic coding style guidelines.
-- Use pep8-naming.
-- Comments should be in English.
-- Follow these specific Python coding style guidelines:
-
-  a. Naming Conventions:
-
-  - Class names should use CapWords (PascalCase): `class TranslatorConfig`
-  - Function and variable names should use snake_case: `def process_text()`, `word_count = 0`
-  - Constants should be UPPER_CASE: `MAX_RETRY_COUNT = 3`
-  - Private attributes should start with underscore: `_internal_state`
-
-  b. Code Layout:
-
-  - Use 4 spaces for indentation (no tabs)
-  - Maximum line length is 88 characters (compatible with black formatter)
-  - Add 2 blank lines before top-level classes and functions
-  - Add 1 blank line before class methods
-  - No trailing whitespace
-
-  c. Imports:
-
-  - Imports should be on separate lines: `import os\nimport sys`
-  - Imports should be grouped in the following order:
-    1.  Standard library imports
-    2.  Related third party imports
-    3.  Local application/library specific imports
-  - Use absolute imports over relative imports
-
-  d. String Formatting:
-
-  - Prefer f-strings for string formatting: `f"Count: {count}"`
-  - Use double quotes for docstrings
-
-  e. Type Hints:
-
-  - Use type hints for function arguments and return values
-  - Example: `def translate_text(text: str) -> str:`
-
-  f. Documentation:
-
-  - All public functions and classes must have docstrings
-  - Use Google style for docstrings
-  - Example:
-
-    ```python
-    def function_name(arg1: str, arg2: int) -> bool:
-        """Short description of function.
-
-        Args:
-            arg1: Description of arg1
-            arg2: Description of arg2
-
-        Returns:
-            Description of return value
-
-        Raises:
-            ValueError: Description of when this error occurs
-        """
-    ```
-
-The existing codebase does not comply with the above specifications in some aspects. Please discuss broad style-only rewrites with maintainers before submitting a PR.
-
-##### Profile memory usage
-
-```bash
-uv run memray run --native --aggregate babeldoc/main.py -c babeldoc.toml
-```
+- **Questions or discussion**: Open an issue in [Issues](https://github.com/funstory-ai/BabelDOC/issues) or email the maintainer at `aw@funstory.ai`.
+- **Code of Conduct**: Participation across issues, pull requests, and community channels is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).

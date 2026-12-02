@@ -22,7 +22,7 @@ jobs:
           python-version: "3.12"
           enable-cache: auto
           prune-cache: true
-          cache-dependency-glob: "uv.lock"
+          cache-dependency-glob: "pyproject.toml"
           activate-environment: true
       - run: echo "cache_id=$(date --utc '+%V')" >> $GITHUB_ENV 
       - uses: actions/cache@v6.1.0
@@ -31,5 +31,5 @@ jobs:
           path: .cache
           restore-keys: |
             mkdocs-material-
-      - run: uv sync
-      - run: uv run mkdocs gh-deploy --force
+      - run: uv sync --no-install-project
+      - run: uv run --no-sync mkdocs gh-deploy --force

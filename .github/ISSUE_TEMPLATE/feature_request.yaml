@@ -1,60 +1,57 @@
-name: "✨ Feature Request"
-description: Suggest a new idea or improvement for BabelDOC
-labels: ['enhancement']
+name: "✨ Feature Request / 功能建议"
+description: "Suggest an engine improvement or discuss a larger change before coding / 建议引擎改进或在编码前讨论较大改动"
+labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thank you for helping improve **BabelDOC**! Please fill out the form below to suggest a feature.
+        **English**
 
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: Before you submit
-      options:
-        - label: I have searched existing issues
-          required: true
-        - label: I have fully read and understood the [README](https://github.com/funstory-ai/BabelDOC/blob/main/README.md)
-          required: true
-        - label: This feature is not related to BabelDOC CLI. The CLI is only used for debugging purposes, we do not accept any feature requests related to the CLI.
-          required: true
-  
-  - type: markdown
-    attributes:
-      value: |
-        如果您想自部署 BabelDOC，请使用 [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next) 代替。若其功能无法满足，请向 [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next) 提交功能请求。
-        If you wish to self-host BabelDOC, please use [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next) instead. If its features do not meet your needs, please submit a feature request to [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next).
+        BabelDOC focuses on core PDF parsing, layout analysis, formula and style handling, translation orchestration, typesetting, and PDF generation.
 
+        - **Self-hosting, WebUI, or additional translation services**: Please open feature requests in [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next/issues).
+        - **Maintainer-only debugging surfaces**: The bundled `babeldoc` CLI, built-in `openai`-compatible connector, and `rpc_doclayout*` backends are internal debugging tools and are not open for feature requests.
+        - **Planning a larger code change or proof of concept?** Describing the PDF scenario here first helps align on direction before you spend time implementing it.
+
+        ---
+
+        **中文**
+
+        BabelDOC 聚焦于核心 PDF 解析、版面分析、公式与样式处理、翻译编排、重排与 PDF 生成。
+
+        - **自部署、WebUI 或新增翻译服务**：请前往 [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next/issues) 提交需求。
+        - **仅维护者使用的调试入口**：内置 `babeldoc` CLI、`openai` 兼容连接器与 `rpc_doclayout*` 后端为内部调试工具，不接受功能需求。
+        - **打算提交较大代码改动或概念验证（PoC）？** 建议先在这里说明具体 PDF 场景并对齐方向，再投入编码。
 
   - type: textarea
-    id: describe
+    id: problem
     attributes:
-      label: Is your feature request related to a problem?
-      description: If applicable, describe what problem this feature would solve.
-      placeholder: Ex. I'm always frustrated when ...
-    validations:
-      required: false
+      label: "What PDF scenario or limitation are you trying to solve? / 想解决什么 PDF 场景或局限？"
+      description: |-
+        Describe the real PDF scenario, layout pattern, or engine limitation you ran into. Example PDFs or screenshots are very helpful.
 
-  - type: textarea
-    id: solution
-    attributes:
-      label: Describe the solution you'd like
-      description: What would you like to see happen?
+        描述你遇到的真实 PDF 场景、版面特征或引擎局限。附上示例 PDF 或截图会非常有帮助。
     validations:
       required: true
 
   - type: textarea
-    id: alternatives
+    id: proposal
     attributes:
-      label: Describe alternatives you've considered
-      description: Have you thought of other ways to solve this?
+      label: "Proposed behavior or approach (Optional) / 期望行为或思路（选填）"
+      description: |-
+        Optional: describe how you would like BabelDOC to behave, or outline a rough design if you plan to explore a patch.
+
+        选填：说明你期望 BabelDOC 如何表现；如果打算尝试补丁，也可以简述大致方案。
     validations:
       required: false
 
   - type: textarea
     id: additional
     attributes:
-      label: Additional context
-      description: Any other context, examples, or screenshots?
+      label: "Additional context (Optional) / 补充信息（选填）"
+      description: |-
+        Optional: links to related issues, example PDFs, or alternatives you considered.
+
+        选填：相关 Issue 链接、示例 PDF 或你评估过的其他方案。
     validations:
       required: false

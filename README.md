@@ -18,7 +18,7 @@
   <!-- <a href="https://github.com/funstory-ai/BabelDOC/pulls">
     <img src="https://img.shields.io/badge/contributions-welcome-green"></a> -->
   <!-- License -->
-  <a href="./LICENSE">
+  <a href="https://github.com/funstory-ai/BabelDOC/blob/main/LICENSE">
     <img src="https://img.shields.io/github/license/funstory-ai/BabelDOC"></a>
   <a href="https://t.me/+Z9_SgnxmsmA5NzBl">
     <img src="https://img.shields.io/badge/Telegram-2CA5E0?style=flat-squeare&logo=telegram&logoColor=white"></a>
@@ -29,6 +29,8 @@
 
 </div>
 
+**English** | [简体中文](https://github.com/funstory-ai/BabelDOC/blob/main/README_zh.md)
+
 PDF scientific paper translation and bilingual comparison library.
 
 - **Online Service**: Beta version launched [Immersive Translate - BabelDOC](https://app.immersivetranslate.com/babel-doc/) Free usage quota is available; please refer to the FAQ section on the page for details.
@@ -36,6 +38,7 @@ PDF scientific paper translation and bilingual comparison library.
 - Provides a simple [command line interface](#getting-started).
 - Provides a [Python API](#python-api).
 - Mainly designed to be embedded into other programs, but can also be used directly for simple translation tasks.
+- **Contributing & Bug Reports**: See [How to Contribute](#how-to-contribute) and [docs/CONTRIBUTING.md](https://github.com/funstory-ai/BabelDOC/blob/main/docs/CONTRIBUTING.md) to report a PDF translation issue or prepare a PoC patch.
 
 > [!TIP]
 >
@@ -84,20 +87,17 @@ babeldoc --openai --openai-model "gpt-4o-mini" --openai-base-url "https://api.op
 
 ### Install from Source
 
-We still recommend using [uv](https://github.com/astral-sh/uv) to manage virtual environments.
+Building BabelDOC from source compiles the Rust core extension (`babeldoc._rust_il` via `maturin==1.15.0`) and requires Python `>=3.11,<3.15` (3.11–3.13 on Intel macOS), [uv](https://github.com/astral-sh/uv#installation), and Rust toolchain `1.100.1`. See [docs/DEVELOPMENT.md](https://github.com/funstory-ai/BabelDOC/blob/main/docs/DEVELOPMENT.md) for the complete platform guide (including the Windows MSVC `freetype-sys` / `zlib.h` build step), architecture overview, and local verification commands.
 
-1. First, you need to refer to [uv installation](https://github.com/astral-sh/uv#installation) to install uv and set up the `PATH` environment variable as prompted.
+1. Install [uv](https://github.com/astral-sh/uv#installation) and Rust `1.100.1` (`rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1`).
 
-2. Use the following command to install BabelDOC:
+2. Clone the repository and build the local environment:
 
 ```bash
-# clone the project
 git clone https://github.com/funstory-ai/BabelDOC
-
-# enter the project directory
 cd BabelDOC
 
-# install dependencies and run babeldoc
+uv sync
 uv run babeldoc --help
 ```
 
@@ -157,7 +157,7 @@ uv run babeldoc --files example.pdf --files example2.pdf --openai --openai-model
 - `--show-char-box`: Show character bounding boxes (debug only, default: False)
 - `--skip-scanned-detection`: Skip scanned document detection (default: False). When using split translation, only the first part performs detection if not skipped.
 - `--ocr-workaround`: Use OCR workaround (default: False). Only suitable for documents with black text on white background. When enabled, white rectangular blocks will be added below the translation to cover the original text content, and all text will be forced to black color.
-- `--auto-enable-ocr-workaround`: Enable automatic OCR workaround (default: False). If a document is detected as heavily scanned, this will attempt to enable OCR processing and skip further scan detection. See "Important Interaction Note" below for crucial details on how this interacts with `--ocr-workaround` and `--skip-scanned-detection`.
+- `--auto-enable-ocr-workaround`: Legacy alias for `--ocr-mode=auto` when `--ocr-mode` is unset and `--ocr-workaround` is `False` (default: `False`; `auto` is already the default mode). Heavily scanned documents at or above the scan-detection threshold still raise `ScannedPDFError` unless `--skip-scanned-detection` or `--ocr-mode=on`/`off` is used. See [OCR Mode and Legacy Flag Precedence](#ocr-mode-and-legacy-flag-precedence) below for how this interacts with `--ocr-mode`, `--ocr-workaround`, and `--skip-scanned-detection`.
 - `--primary-font-family`: Override primary font family for translated text. Choices: 'serif' for serif fonts, 'sans-serif' for sans-serif fonts, 'script' for script/italic fonts. If not specified, uses automatic font selection based on original text properties.
 - `--only-include-translated-page`: Only include translated pages in the output PDF. This option is only effective when `--pages` is used. (default: False)
 - `--merge-alternating-line-numbers`: Enable post-processing to merge alternating line-number layouts (keep the number paragraph as an independent paragraph b; merge adjacent text paragraphs a and c across it when `layout_id` and `xobj_id` match, digits are ASCII and spaces only). Default: off.
@@ -181,6 +181,19 @@ uv run babeldoc --files example.pdf --files example2.pdf --openai --openai-model
 > - Use `--max-pages-per-part` for large documents to split them into smaller parts for translation and automatically merge them back.
 > - Use `--skip-scanned-detection` to speed up processing when you know your document is not a scanned PDF.
 > - Use `--ocr-workaround` to fill background for scanned PDF. (Current assumption: background is pure white, text is pure black, this option will also auto enable `--skip-scanned-detection`)
+
+#### OCR Mode and Legacy Flag Precedence
+
+> [!NOTE]
+> **OCR Mode (`--ocr-mode`) and Legacy Flag Precedence (v0.8.0+):**
+>
+> BabelDOC uses a unified tri-state `ocr_mode` (`"auto"`, `"on"`, `"off"`), defaulting to `"auto"`:
+>
+> 1. `ocr_mode="auto"` (default): automatically classifies scanned / OCR text layers per paragraph, and raises `ScannedPDFError` if at least 80% of selected pages in the scan check are scanned without usable text (unless `skip_scanned_detection=True` is also set).
+> 2. `ocr_mode="on"`: forces OCR handling, skips scanned-PDF rejection, and disables rich-text translation.
+> 3. `ocr_mode="off"`: skips scanned-PDF rejection and disables OCR masking.
+>
+> When `ocr_mode` is omitted, legacy boolean flags resolve in priority order: `ocr_workaround=True` selects `"on"` (taking precedence even if `auto_enable_ocr_workaround=True` is also set), followed by `auto_enable_ocr_workaround=True` (`"auto"`), then `skip_scanned_detection=True` (`"off"`), and default `"auto"` when none are enabled.
 
 ### Translation Service Options
 
@@ -294,8 +307,8 @@ skip_form_render = false # Skip form rendering (default: False)
 skip_curve_render = false # Skip curve rendering (default: False)
 only_parse_generate_pdf = false # Only parse PDF and generate output PDF without translation (default: False)
 remove_non_formula_lines = false # Remove non-formula lines from paragraph areas (default: False)
-non_formula_line_iou_threshold = 0.2 # IoU threshold for paragraph overlap detection (default: 0.2)
-figure_table_protection_threshold = 0.3 # IoU threshold for figure/table protection (default: 0.3)
+non_formula_line_iou_threshold = 0.9 # IoU threshold for paragraph overlap detection (default: 0.9)
+figure_table_protection_threshold = 0.9 # IoU threshold for figure/table protection (default: 0.9)
 
 # Translation service
 openai = true
@@ -399,14 +412,13 @@ This project uses a combination of [Semantic Versioning](https://semver.org/) an
 
 ## How to Contribute
 
-BabelDOC is currently developed in a maintainer-led mode. Bug reports,
-reproducible PDFs, documentation fixes, and small compatibility fixes are
-welcome. For changes to parsing, rendering, translation, or service integration
-behavior, please open an issue for discussion before submitting a pull request.
+BabelDOC is developed in a maintainer-led model. Core PDF translation engine bug reports are welcome regardless of which frontend or service produced the PDF — sharing the original PDF (or a public link), the affected page number(s), and a brief description of what looks wrong is enough to start. Both human-written and AI-assisted contributions are welcome, and you do not need to disclose whether AI was used.
 
-Everyone interacting in BabelDOC and its sub-projects' codebases, issue trackers, chat rooms, and mailing lists is expected to follow the BabelDOC [Code of Conduct](https://github.com/funstory-ai/BabelDOC/blob/main/docs/CODE_OF_CONDUCT.md).
-
-[Immersive Translation](https://immersivetranslate.com) sponsors monthly Pro membership redemption codes for active contributors to this project, see details at: [CONTRIBUTOR_REWARD.md](https://github.com/funstory-ai/BabelDOC/blob/main/docs/CONTRIBUTOR_REWARD.md)
+- **Contribution workflow, scope, and attribution**: [docs/CONTRIBUTING.md](https://github.com/funstory-ai/BabelDOC/blob/main/docs/CONTRIBUTING.md)
+- **Building from source, architecture map, and local debugging**: [docs/DEVELOPMENT.md](https://github.com/funstory-ai/BabelDOC/blob/main/docs/DEVELOPMENT.md)
+- **Repository guidance for coding agents**: [AGENTS.md](https://github.com/funstory-ai/BabelDOC/blob/main/AGENTS.md)
+- **Code of Conduct**: [docs/CODE_OF_CONDUCT.md](https://github.com/funstory-ai/BabelDOC/blob/main/docs/CODE_OF_CONDUCT.md)
+- **Contributor Rewards**: [Immersive Translate](https://immersivetranslate.com) sponsors monthly Pro membership redemption codes for active contributors; see [docs/CONTRIBUTOR_REWARD.md](https://github.com/funstory-ai/BabelDOC/blob/main/docs/CONTRIBUTOR_REWARD.md).
 
 ## Acknowledgements
 
@@ -433,14 +445,3 @@ step by step.
    <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=funstory-ai/babeldoc&type=Date"/>
  </picture>
 </a>
-
-> [!NOTE]
-> **OCR Mode (`--ocr-mode`) and Legacy Flag Precedence (v0.8.0+):**
->
-> BabelDOC uses a unified tri-state `ocr_mode` (`"auto"`, `"on"`, `"off"`), defaulting to `"auto"`:
->
-> 1.  `ocr_mode="auto"` (default): automatically classifies scanned / OCR text layers per paragraph, and raises `ScannedPDFError` if at least 80% of selected pages in the scan check are scanned without usable text (unless `skip_scanned_detection=True` is also set).
-> 2.  `ocr_mode="on"`: forces OCR handling, skips scanned-PDF rejection, and disables rich-text translation.
-> 3.  `ocr_mode="off"`: skips scanned-PDF rejection and disables OCR masking.
->
-> When `ocr_mode` is omitted, legacy boolean flags resolve in priority order: `ocr_workaround=True` selects `"on"` (taking precedence even if `auto_enable_ocr_workaround=True` is also set), followed by `auto_enable_ocr_workaround=True` (`"auto"`), then `skip_scanned_detection=True` (`"off"`), and default `"auto"` when none are enabled.

@@ -1,3 +1,5 @@
+> **Language**: **English** | [简体中文](https://github.com/funstory-ai/BabelDOC/blob/main/docs/intro-to-pdf-object.zh.md)
+
 An Introduction to PDF Object Definitions in dpml
 ===
 

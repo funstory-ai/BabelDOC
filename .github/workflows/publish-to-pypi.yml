@@ -9,7 +9,6 @@ on:
 permissions:
   id-token: write
   contents: write
-  pull-requests: write
 
 jobs:
   check-repository:
@@ -155,43 +154,36 @@ jobs:
       - prepare-release
       - build
       - publish-to-pypi
-      - publish-to-testpypi
     if: |
-      always() && needs.check-repository.outputs.is_main_repo == 'true' &&
-      (needs.publish-to-pypi.result == 'success' || needs.publish-to-testpypi.result == 'success')
+      needs.check-repository.outputs.is_main_repo == 'true' &&
+      needs.prepare-release.outputs.release_tag != '' &&
+      needs.publish-to-pypi.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          persist-credentials: true
-          fetch-depth: 2
-          token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
 
-      - name: Publish the release notes
-        uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0
-        with:
-          publish: ${{ needs.prepare-release.outputs.release_tag != '' }}
-          tag: ${{ needs.prepare-release.outputs.release_tag }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Prepend manual release notes
-        if: needs.prepare-release.outputs.release_tag != ''
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare-release.outputs.release_tag }}
         run: |
           set -euo pipefail
           notes_path="docs/release-notes/${TAG}.md"
-          current_body="$(mktemp)"
-          combined_body="$(mktemp)"
-          gh release view "${TAG}" --json body --jq .body > "${current_body}"
-          {
-            cat "${notes_path}"
-            printf '\n\n---\n\n'
-            cat "${current_body}"
-          } > "${combined_body}"
-          gh release edit "${TAG}" --notes-file "${combined_body}"
+          test -f "${notes_path}"
+          err_file="$(mktemp)"
+          trap 'rm -f "${err_file}"' EXIT
+          rc=0
+          gh release view "${TAG}" >/dev/null 2>"${err_file}" || rc=$?
+          if [ "${rc}" -eq 0 ]; then
+            gh release edit "${TAG}" --draft=false --title "${TAG}" --notes-file "${notes_path}"
+          elif [ "${rc}" -eq 1 ] && grep -qi "not found" "${err_file}"; then
+            gh release create "${TAG}" --title "${TAG}" --notes-file "${notes_path}"
+          else
+            cat "${err_file}" >&2
+            exit "${rc}"
+          fi

@@ -38,19 +38,6 @@ pub(crate) enum PipelineSessionState {
     Writer(WriterIrDocument),
 }
 
-#[cfg(test)]
-impl PipelineSessionState {
-    fn page_objects(&self) -> &[PageObjectId] {
-        match self {
-            Self::Parser(doc) => doc.page_objects(),
-            Self::LayoutParser(doc) => doc.page_objects(),
-            Self::StylesAndFormulas(doc) => doc.page_objects(),
-            Self::Translation(doc) => doc.page_objects(),
-            Self::Writer(doc) => doc.page_objects(),
-        }
-    }
-}
-
 struct DigestWriter<'a>(&'a mut Sha256);
 impl std::io::Write for DigestWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -134,13 +121,6 @@ impl PipelineSession {
             page_count,
             diagnostics,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn page_object_len(&self) -> usize {
-        self.state
-            .as_ref()
-            .map_or(0, |state| state.page_objects().len())
     }
 
     fn state_ref(&self) -> PyResult<&PipelineSessionState> {
