@@ -1,59 +1,101 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/"/>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/CODE_OF_CONDUCT/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/CODE_OF_CONDUCT/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/CODE_OF_CONDUCT/"/>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/CODE_OF_CONDUCT/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/CONTRIBUTING/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/CONTRIBUTING/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/CONTRIBUTING/"/>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/CONTRIBUTING/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/CONTRIBUTOR_REWARD/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/CONTRIBUTOR_REWARD/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/CONTRIBUTOR_REWARD/"/>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/CONTRIBUTOR_REWARD/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/intro-to-pdf-object/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/DEVELOPMENT/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/DEVELOPMENT/"/>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/DEVELOPMENT/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/supported_languages/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/intro-to-pdf-object/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/intro-to-pdf-object/"/>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/intro-to-pdf-object/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/ImplementationDetails/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/supported_languages/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/supported_languages/"/>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/supported_languages/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/ImplementationDetails/AsyncTranslate/AsyncTranslate/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/zh/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/"/>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/ImplementationDetails/ILTranslator/ILTranslator/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/zh/CODE_OF_CONDUCT/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/CODE_OF_CONDUCT/"/>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/CODE_OF_CONDUCT/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/ImplementationDetails/PDFCreation/PDFCreation/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/zh/CONTRIBUTING/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/CONTRIBUTING/"/>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/CONTRIBUTING/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/ImplementationDetails/PDFParsing/PDFParsing/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/zh/CONTRIBUTOR_REWARD/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/CONTRIBUTOR_REWARD/"/>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/CONTRIBUTOR_REWARD/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/ImplementationDetails/ParagraphFinding/ParagraphFinding/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/zh/DEVELOPMENT/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/DEVELOPMENT/"/>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/DEVELOPMENT/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/ImplementationDetails/StylesAndFormulas/StylesAndFormulas/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/zh/intro-to-pdf-object/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/intro-to-pdf-object/"/>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/intro-to-pdf-object/"/>
     </url>
     <url>
-         <loc>https://funstory-ai.github.io/BabelDOC/ImplementationDetails/Typesetting/Typesetting/</loc>
-         <lastmod>2026-11-30</lastmod>
+        <loc>https://funstory-ai.github.io/BabelDOC/zh/supported_languages/</loc>
+        <lastmod>2026-12-02</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://funstory-ai.github.io/BabelDOC/zh/supported_languages/"/>
+        <xhtml:link rel="alternate" hreflang="en" href="https://funstory-ai.github.io/BabelDOC/supported_languages/"/>
     </url>
 </urlset>
