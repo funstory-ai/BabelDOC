@@ -8,14 +8,15 @@ use crate::shared::layout_helper::{
 };
 use crate::{StageContext, StageError};
 use babeldoc_ir::{
-    BoundingBox, CharacterStyle, FontPool, Formula, FormulaId, FormulaPool,
-    FormulaProtectionReason, GraphicOpPool, GraphicState, GraphicStateId, GraphicStatePool,
-    ParagraphFinderCharacter, ParagraphFinderCharacterPayload, ParagraphFinderCurve,
-    ParagraphFinderFormInstance, ParagraphFinderIrDocument, ParagraphFinderIrPage,
-    ParagraphFinderParagraph, ParagraphFinderParagraphContent, ParagraphOrigin, RenderScope,
-    StyleId, StylePool, StylesAndFormulasCharacter, StylesAndFormulasCharacterPayload,
-    StylesAndFormulasCurve, StylesAndFormulasFormInstance, StylesAndFormulasIrDocument,
-    StylesAndFormulasIrPage, StylesAndFormulasParagraphContent, StylesAndFormulasStyledSourceText,
+    BoundingBox, CharacterStyle, FontPool, FormPayload, Formula, FormulaId, FormulaPool,
+    FormulaProtectionReason, GraphicOp, GraphicOpPool, GraphicState, GraphicStateId,
+    GraphicStatePool, InlineImageValue, ParagraphFinderCharacter, ParagraphFinderCharacterPayload,
+    ParagraphFinderCurve, ParagraphFinderFormInstance, ParagraphFinderIrDocument,
+    ParagraphFinderIrPage, ParagraphFinderParagraph, ParagraphFinderParagraphContent,
+    ParagraphOrigin, RenderOrder, RenderScope, SourceRenderMode, StyleId, StylePool,
+    StylesAndFormulasCharacter, StylesAndFormulasCharacterPayload, StylesAndFormulasCurve,
+    StylesAndFormulasFormInstance, StylesAndFormulasIrDocument, StylesAndFormulasIrPage,
+    StylesAndFormulasParagraphContent, StylesAndFormulasStyledSourceText, collect_effective_ops,
     graphic_states_equivalent,
 };
 use log::debug;
@@ -533,7 +534,8 @@ fn comma_formulas(paragraphs: &mut [LocalParagraph]) -> Result<(), StageError> {
                 continue;
             };
             let text = formula_text(&f.characters)?;
-            if formula_layout(&f.characters)
+            if !f.forms.is_empty()
+                || formula_layout(&f.characters)
                 || !text.contains(',')
                 || COMMA_FORMULA_REMOVE_PATTERN
                     .replace_all(&text, "")
@@ -618,7 +620,9 @@ fn merge_formulas(paragraphs: &mut [LocalParagraph]) -> Result<(), StageError> {
                     }
                     let ai = layout_cache[i].as_ref().unwrap();
                     let bi = layout_cache[j].as_ref().unwrap();
-                    if a.line_id == b.line_id
+                    if a.forms.is_empty()
+                        && b.forms.is_empty()
+                        && a.line_id == b.line_id
                         && ((j == i + 1
                             && ((is_x_axis_contained(aa, bb) && has_y_intersection(aa, bb))
                                 || (is_x_axis_adjacent(aa, bb, 2.)
@@ -745,7 +749,8 @@ fn translatable(paragraphs: &mut [LocalParagraph]) -> Result<(), StageError> {
         for comp in existing {
             match comp {
                 LocalComposition::Formula(f) => {
-                    if !f.is_corner_mark
+                    if f.forms.is_empty()
+                        && !f.is_corner_mark
                         && !formula_layout(&f.characters)
                         && f.y_offset <= 0.1
                         && TRANSLATABLE_FORMULA_PATTERN.is_match(&formula_text(&f.characters)?)
@@ -780,6 +785,251 @@ fn update_all(paragraphs: &mut [LocalParagraph]) -> Result<(), StageError> {
             }
         }
     }
+    Ok(())
+}
+
+/// A solid, unfiltered 1×1 stencil can be used as a rule by PDF producers.
+fn solid_stencil(payload: &FormPayload) -> bool {
+    use InlineImageValue::{Array, Int, Keyword, Real};
+    let FormPayload::InlineImage { params, data } = payload else {
+        return false;
+    };
+
+    let (mut width, mut height, mut mask, mut bpc, mut decode) = (None, None, None, None, None);
+    for (name, value) in params {
+        let slot = match name.as_str() {
+            "W" | "Width" => &mut width,
+            "H" | "Height" => &mut height,
+            "IM" | "ImageMask" => &mut mask,
+            "BPC" | "BitsPerComponent" => &mut bpc,
+            "D" | "Decode" => &mut decode,
+            // In particular, do not interpret compressed samples as raw bits.
+            _ => return false,
+        };
+        if slot.replace(value).is_some() {
+            return false;
+        }
+    }
+    if !matches!(width, Some(Int(1)))
+        || !matches!(height, Some(Int(1)))
+        || !matches!(mask, Some(Keyword(value)) if value == "true")
+        || !matches!(bpc, None | Some(Int(1)))
+    {
+        return false;
+    }
+    let is_endpoint = |value: &InlineImageValue, n: i64| {
+        matches!(value, Int(v) if *v == n) || matches!(value, Real(v) if *v == n as f64)
+    };
+    let ink_bit = match decode {
+        None => 0,
+        Some(Array(values)) => match values.as_slice() {
+            [lo, hi] if is_endpoint(lo, 0) && is_endpoint(hi, 1) => 0,
+            [hi, lo] if is_endpoint(hi, 1) && is_endpoint(lo, 0) => 0x80,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    // Only the high bit belongs to the single sample. The tokenizer may
+    // retain the whitespace before EI in the raw payload.
+    matches!(data.split_first(), Some((sample, tail))
+        if sample & 0x80 == ink_bit
+            && tail.iter().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')))
+}
+
+fn single_draw_order(order: &RenderOrder) -> Option<i64> {
+    match *order {
+        RenderOrder::Original { order, sub: 0 } => Some(order),
+        _ => None,
+    }
+}
+
+fn fraction_glyph(c: &ParagraphFinderCharacter, scope: &RenderScope) -> Option<BoundingBox> {
+    match c.payload() {
+        ParagraphFinderCharacterPayload::SourceGlyph {
+            scope: glyph_scope,
+            visual_bbox,
+            render_mode: SourceRenderMode::Fill,
+            ..
+        } if glyph_scope == scope && !*c.vertical() && !*c.is_debug_overlay() => Some(*visual_bbox),
+        _ => None,
+    }
+}
+
+fn fraction_bar_geometry(above: BoundingBox, bar: BoundingBox, below: BoundingBox) -> bool {
+    let width = bar.x2 - bar.x;
+    let height = bar.y2 - bar.y;
+    if !(0.0 < height && height <= width * 0.2) {
+        return false;
+    }
+    let fits = |glyph: BoundingBox, gap: f64| {
+        let glyph_width = glyph.x2 - glyph.x;
+        let glyph_height = glyph.y2 - glyph.y;
+        let overlap = glyph.x2.min(bar.x2) - glyph.x.max(bar.x);
+        glyph_width > 0.0
+            && glyph_height > 0.0
+            && overlap >= glyph_width * 0.7
+            && overlap >= width * 0.65
+            && gap >= 0.0
+            && gap <= glyph_height * 0.5
+    };
+    fits(above, above.y - bar.y2) && fits(below, bar.y - below.y2)
+}
+
+fn stencil_visibility_known(
+    state: Option<&GraphicState>,
+    ops: &GraphicOpPool,
+) -> Result<bool, StageError> {
+    match state {
+        Some(GraphicState::Absent) => Ok(true),
+        // ExtGState is a named resource in this stage, not a resolved alpha
+        // or soft mask. Only promote a stencil when its ink can be confirmed.
+        Some(GraphicState::Chain { tail, .. }) => Ok(collect_effective_ops(*tail, ops)?
+            .into_iter()
+            .all(|op| !matches!(op, GraphicOp::ExtGState { .. } | GraphicOp::Passthrough(_)))),
+        None => Ok(false),
+    }
+}
+
+/// Protect the original glyphs and stencil as one typesetting unit.
+fn protect_stencil_fractions(
+    paragraphs: &mut [LocalParagraph],
+    forms: &mut Vec<ParagraphFinderFormInstance>,
+    graphic_states: &GraphicStatePool,
+    graphic_ops: &GraphicOpPool,
+) -> Result<(), StageError> {
+    let mut by_order = BTreeMap::new();
+    for (i, form) in forms.iter().enumerate() {
+        let Some(order) = single_draw_order(form.render_order()) else {
+            continue;
+        };
+        if form.scope() != &RenderScope::PageMainStream
+            || form.clip().is_some()
+            || form.text_clip().is_some()
+            || !solid_stencil(form.payload())
+            || !stencil_visibility_known(
+                graphic_states.try_get(*form.graphic_state()),
+                graphic_ops,
+            )?
+        {
+            continue;
+        }
+        // Repeated drawing identities are ambiguous, so leave those forms alone.
+        by_order
+            .entry(order)
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(i));
+    }
+    if by_order.is_empty() {
+        return Ok(());
+    }
+
+    let mut consumed = BTreeSet::new();
+    for paragraph in paragraphs {
+        if *paragraph.source.ocr_state() != babeldoc_ir::ParagraphOcrState::VisibleVector
+            || paragraph.source.scope() != &RenderScope::PageMainStream
+        {
+            continue;
+        }
+        let mut out = Vec::new();
+        for (line_id, composition) in std::mem::take(&mut paragraph.compositions)
+            .into_iter()
+            .enumerate()
+        {
+            let LocalComposition::Line { ref characters, .. } = composition else {
+                out.push(composition);
+                continue;
+            };
+            let mut candidates = Vec::new();
+            for (start, numerator) in characters.iter().enumerate() {
+                let Some(order) =
+                    single_draw_order(numerator.render_order()).and_then(|n| n.checked_add(1))
+                else {
+                    continue;
+                };
+                let Some(&Some(i)) = by_order.get(&order) else {
+                    continue;
+                };
+                let form = &forms[i];
+                let end = characters
+                    .iter()
+                    .enumerate()
+                    .skip(start + 1)
+                    .find(|(_, ch)| {
+                        !matches!(
+                            ch.payload(),
+                            ParagraphFinderCharacterPayload::SyntheticSpace { .. }
+                        )
+                    });
+                let Some((end, denominator)) = end else {
+                    continue;
+                };
+                if consumed.contains(&i)
+                    || single_draw_order(denominator.render_order()) != order.checked_add(1)
+                {
+                    continue;
+                }
+                let Some(a) = fraction_glyph(numerator, form.scope()) else {
+                    continue;
+                };
+                let Some(b) = fraction_glyph(denominator, form.scope()) else {
+                    continue;
+                };
+                if fraction_bar_geometry(a, *form.bounding_box(), b) {
+                    candidates.push((start, end, i));
+                }
+            }
+
+            let mut cursor = 0;
+            for (index, &(start, end, i)) in candidates.iter().enumerate() {
+                if (index > 0 && candidates[index - 1].1 >= start)
+                    || candidates.get(index + 1).is_some_and(|next| next.0 <= end)
+                    || !consumed.insert(i)
+                {
+                    continue;
+                }
+                if cursor < start {
+                    out.push(make_local_comp(
+                        characters[cursor..start].to_vec(),
+                        false,
+                        None,
+                        false,
+                        Vec::new(),
+                    )?);
+                }
+                let LocalComposition::Formula(mut f) = make_local_comp(
+                    vec![characters[start].clone(), characters[end].clone()],
+                    true,
+                    Some(line_id as i64),
+                    false,
+                    Vec::new(),
+                )?
+                else {
+                    unreachable!()
+                };
+                f.forms.push(forms[i].clone());
+                out.push(LocalComposition::Formula(f));
+                cursor = end + 1;
+            }
+            if cursor == 0 {
+                out.push(composition);
+            } else if cursor < characters.len() {
+                out.push(make_local_comp(
+                    characters[cursor..].to_vec(),
+                    false,
+                    None,
+                    false,
+                    Vec::new(),
+                )?);
+            }
+        }
+        paragraph.compositions = out;
+    }
+    let mut i = 0;
+    forms.retain(|_| {
+        let keep = !consumed.contains(&i);
+        i += 1;
+        keep
+    });
     Ok(())
 }
 
@@ -1246,6 +1496,12 @@ pub fn process(
         let mut curves = pf_page.curves().clone();
         let mut forms = pf_page.forms().clone();
 
+        protect_stencil_fractions(
+            &mut local_paras,
+            &mut forms,
+            &graphic_states,
+            document.graphic_ops(),
+        )?;
         classify(&pf_page, document.fonts(), config, &mut local_paras)?;
         comma_formulas(&mut local_paras)?;
         merge_formulas(&mut local_paras)?;
@@ -1352,3 +1608,45 @@ pub fn process(
     Ok(document.into_styles_and_formulas(sf_pages))
 }
 
+#[cfg(test)]
+mod stencil_tests {
+    use super::*;
+    use InlineImageValue::{Array, Int, Keyword};
+
+    fn stencil(data: &[u8], extra: Vec<(&str, InlineImageValue)>) -> FormPayload {
+        let params = [
+            ("IM", Keyword("true".into())),
+            ("W", Int(1)),
+            ("H", Int(1)),
+            ("BPC", Int(1)),
+        ]
+        .into_iter()
+        .chain(extra)
+        .map(|(key, value)| (key.into(), value))
+        .collect();
+        FormPayload::InlineImage {
+            params,
+            data: data.to_vec(),
+        }
+    }
+
+    #[test]
+    fn stencil_requires_ink_with_the_declared_decode() {
+        assert!(solid_stencil(&stencil(&[0x7f, b'\n'], vec![])));
+        assert!(!solid_stencil(&stencil(&[0x80], vec![])));
+        let reversed = || vec![("Decode", Array(vec![Int(1), Int(0)]))];
+        assert!(!solid_stencil(&stencil(&[0x7f], reversed())));
+        assert!(solid_stencil(&stencil(
+            &[0x80],
+            vec![("D", Array(vec![InlineImageValue::Real(1.0), Int(0)]))],
+        )));
+        assert!(solid_stencil(&stencil(&[0x80, b'\r', b'\n'], reversed())));
+        assert!(!solid_stencil(&stencil(
+            &[0],
+            vec![("F", InlineImageValue::Name("Fl".into()))]
+        )));
+        assert!(!solid_stencil(&stencil(&[0], vec![("Width", Int(9))])));
+        assert!(!solid_stencil(&stencil(&[0, 0], vec![])));
+        assert!(!solid_stencil(&stencil(&[], vec![])));
+    }
+}
