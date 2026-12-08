@@ -9,14 +9,14 @@ use crate::shared::layout_helper::{
 use crate::{StageContext, StageError};
 use babeldoc_ir::{
     BoundingBox, CharacterStyle, FontPool, FormPayload, Formula, FormulaId, FormulaPool,
-    FormulaProtectionReason, GraphicOpPool, GraphicState, GraphicStateId, GraphicStatePool,
-    InlineImageValue, ParagraphFinderCharacter, ParagraphFinderCharacterPayload,
+    FormulaProtectionReason, GraphicOp, GraphicOpPool, GraphicState, GraphicStateId,
+    GraphicStatePool, InlineImageValue, ParagraphFinderCharacter, ParagraphFinderCharacterPayload,
     ParagraphFinderCurve, ParagraphFinderFormInstance, ParagraphFinderIrDocument,
     ParagraphFinderIrPage, ParagraphFinderParagraph, ParagraphFinderParagraphContent,
     ParagraphOrigin, RenderOrder, RenderScope, SourceRenderMode, StyleId, StylePool,
     StylesAndFormulasCharacter, StylesAndFormulasCharacterPayload, StylesAndFormulasCurve,
     StylesAndFormulasFormInstance, StylesAndFormulasIrDocument, StylesAndFormulasIrPage,
-    StylesAndFormulasParagraphContent, StylesAndFormulasStyledSourceText,
+    StylesAndFormulasParagraphContent, StylesAndFormulasStyledSourceText, collect_effective_ops,
     graphic_states_equivalent,
 };
 use log::debug;
@@ -790,7 +790,7 @@ fn update_all(paragraphs: &mut [LocalParagraph]) -> Result<(), StageError> {
 
 /// A solid, unfiltered 1×1 stencil can be used as a rule by PDF producers.
 fn solid_stencil(payload: &FormPayload) -> bool {
-    use InlineImageValue::{Array, Int, Keyword};
+    use InlineImageValue::{Array, Int, Keyword, Real};
     let FormPayload::InlineImage { params, data } = payload else {
         return false;
     };
@@ -817,11 +817,14 @@ fn solid_stencil(payload: &FormPayload) -> bool {
     {
         return false;
     }
+    let is_endpoint = |value: &InlineImageValue, n: i64| {
+        matches!(value, Int(v) if *v == n) || matches!(value, Real(v) if *v == n as f64)
+    };
     let ink_bit = match decode {
         None => 0,
         Some(Array(values)) => match values.as_slice() {
-            [Int(0), Int(1)] => 0,
-            [Int(1), Int(0)] => 0x80,
+            [lo, hi] if is_endpoint(lo, 0) && is_endpoint(hi, 1) => 0,
+            [hi, lo] if is_endpoint(hi, 1) && is_endpoint(lo, 0) => 0x80,
             _ => return false,
         },
         _ => return false,
@@ -872,10 +875,27 @@ fn fraction_bar_geometry(above: BoundingBox, bar: BoundingBox, below: BoundingBo
     fits(above, above.y - bar.y2) && fits(below, bar.y - below.y2)
 }
 
+fn stencil_visibility_known(
+    state: Option<&GraphicState>,
+    ops: &GraphicOpPool,
+) -> Result<bool, StageError> {
+    match state {
+        Some(GraphicState::Absent) => Ok(true),
+        // ExtGState is a named resource in this stage, not a resolved alpha
+        // or soft mask. Only promote a stencil when its ink can be confirmed.
+        Some(GraphicState::Chain { tail, .. }) => Ok(collect_effective_ops(*tail, ops)?
+            .into_iter()
+            .all(|op| !matches!(op, GraphicOp::ExtGState { .. } | GraphicOp::Passthrough(_)))),
+        None => Ok(false),
+    }
+}
+
 /// Protect the original glyphs and stencil as one typesetting unit.
 fn protect_stencil_fractions(
     paragraphs: &mut [LocalParagraph],
     forms: &mut Vec<ParagraphFinderFormInstance>,
+    graphic_states: &GraphicStatePool,
+    graphic_ops: &GraphicOpPool,
 ) -> Result<(), StageError> {
     let mut by_order = BTreeMap::new();
     for (i, form) in forms.iter().enumerate() {
@@ -886,6 +906,10 @@ fn protect_stencil_fractions(
             || form.clip().is_some()
             || form.text_clip().is_some()
             || !solid_stencil(form.payload())
+            || !stencil_visibility_known(
+                graphic_states.try_get(*form.graphic_state()),
+                graphic_ops,
+            )?
         {
             continue;
         }
@@ -1472,7 +1496,12 @@ pub fn process(
         let mut curves = pf_page.curves().clone();
         let mut forms = pf_page.forms().clone();
 
-        protect_stencil_fractions(&mut local_paras, &mut forms)?;
+        protect_stencil_fractions(
+            &mut local_paras,
+            &mut forms,
+            &graphic_states,
+            document.graphic_ops(),
+        )?;
         classify(&pf_page, document.fonts(), config, &mut local_paras)?;
         comma_formulas(&mut local_paras)?;
         merge_formulas(&mut local_paras)?;
@@ -1607,6 +1636,10 @@ mod stencil_tests {
         assert!(!solid_stencil(&stencil(&[0x80], vec![])));
         let reversed = || vec![("Decode", Array(vec![Int(1), Int(0)]))];
         assert!(!solid_stencil(&stencil(&[0x7f], reversed())));
+        assert!(solid_stencil(&stencil(
+            &[0x80],
+            vec![("D", Array(vec![InlineImageValue::Real(1.0), Int(0)]))],
+        )));
         assert!(solid_stencil(&stencil(&[0x80, b'\r', b'\n'], reversed())));
         assert!(!solid_stencil(&stencil(
             &[0],
