@@ -6,24 +6,29 @@ import json
 import logging
 import subprocess
 import sys
+import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
+from urllib.parse import unquote
 from urllib.parse import urlparse
 
 from babeldoc.tools.executor.runner import FakeExecutionRunner
 from babeldoc.tools.executor.runner import MultiprocessExecutionRunner
+from babeldoc.tools.executor.runner import get_executor_cache_folder
 from babeldoc.tools.executor.state import ExecutionBusyError
 from babeldoc.tools.executor.state import ExecutionNotFoundError
 from babeldoc.tools.executor.state import ExecutionStore
+from babeldoc.tools.executor.state import ExecutorShuttingDownError
 from babeldoc.tools.executor.state import ReplayGapError
 from babeldoc.tools.executor.workroot import get_workroot
 from babeldoc.tools.executor.workroot import relative_to_workroot
 from babeldoc.tools.executor.workroot import resolve_file
 from babeldoc.tools.executor.workroot import resolve_inside_workroot
+from babeldoc.translator.cache import clear_cache_files
 
 logger = logging.getLogger(__name__)
 WATERMARK_TIMEOUT_SECONDS = 600
@@ -33,6 +38,26 @@ class ExecutorServer(ThreadingHTTPServer):
     def __init__(self, server_address, store: ExecutionStore):
         super().__init__(server_address, ExecutorHandler)
         self.store = store
+        self._shutdown_lock = threading.Lock()
+        self._shutdown_started = False
+
+    def request_shutdown(self) -> None:
+        self.store.mark_shutting_down()
+        with self._shutdown_lock:
+            if self._shutdown_started:
+                return
+            self._shutdown_started = True
+
+        def _shutdown_worker() -> None:
+            self.store.abort_current()
+            self.shutdown()
+
+        thread = threading.Thread(
+            target=_shutdown_worker,
+            name="executor-shutdown",
+            daemon=True,
+        )
+        thread.start()
 
 
 class ExecutorHandler(BaseHTTPRequestHandler):
@@ -61,6 +86,7 @@ class ExecutorHandler(BaseHTTPRequestHandler):
             len(parts) == 4
             and parts[:2] == ["v1", "executions"]
             and parts[3] == "events"
+            and parts[2]
         ):
             query = parse_qs(parsed.query)
             try:
@@ -79,7 +105,7 @@ class ExecutorHandler(BaseHTTPRequestHandler):
                     "after_sequence is required",
                 )
                 return
-            self._stream_events(parts[2], after_seq)
+            self._stream_events(unquote(parts[2]), after_seq)
             return
 
         self._write_error(HTTPStatus.NOT_FOUND, "not_found", "not found")
@@ -91,8 +117,21 @@ class ExecutorHandler(BaseHTTPRequestHandler):
             self._create_execution()
             return
 
+        if (
+            len(parts) == 4
+            and parts[:2] == ["v1", "executions"]
+            and parts[3] == "release"
+            and parts[2]
+        ):
+            self._release_execution(unquote(parts[2]))
+            return
+
         if parsed.path == "/v1/abort":
             self._abort_current()
+            return
+
+        if parsed.path == "/v1/shutdown":
+            self._shutdown()
             return
 
         if parsed.path in {"/v1/pdf/watermark1", "/v1/pdf/watermark2"}:
@@ -117,6 +156,17 @@ class ExecutorHandler(BaseHTTPRequestHandler):
             return
         except ValueError as exc:
             self._write_error(HTTPStatus.BAD_REQUEST, "invalid_request", str(exc))
+            return
+        except ExecutorShuttingDownError:
+            logger.warning(
+                "executor rejected create because it is shutting down: requested_task_id=%s",
+                request.get("task_id") if isinstance(request, dict) else None,
+            )
+            self._write_error(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "shutting_down",
+                "executor is shutting down",
+            )
             return
         except ExecutionBusyError as exc:
             logger.warning(
@@ -148,7 +198,57 @@ class ExecutorHandler(BaseHTTPRequestHandler):
         self.server.store.abort_current()
         self._write_json(HTTPStatus.ACCEPTED, {"status": "aborting"})
 
+    def _release_execution(self, execution_id: str) -> None:
+        try:
+            self.server.store.release(execution_id)
+        except ExecutionNotFoundError:
+            logger.warning(
+                "executor release requested for unknown execution: execution_id=%s",
+                execution_id,
+            )
+            self._write_error(
+                HTTPStatus.NOT_FOUND,
+                "execution_not_found",
+                "execution not found",
+            )
+            return
+        except ExecutionBusyError as exc:
+            logger.warning(
+                "executor release rejected because execution is active: execution_id=%s status=%s",
+                execution_id,
+                exc.snapshot.get("status"),
+            )
+            self._write_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "code": "busy",
+                    "message": "execution is still active",
+                    "snapshot": exc.snapshot,
+                },
+            )
+            return
+
+        logger.info("executor execution released: execution_id=%s", execution_id)
+        self._write_json(
+            HTTPStatus.OK,
+            {"status": "released", "execution_id": execution_id},
+        )
+
+    def _shutdown(self) -> None:
+        logger.info("executor shutdown requested")
+        self.server.store.mark_shutting_down()
+        try:
+            self._write_json(HTTPStatus.ACCEPTED, {"status": "shutting_down"})
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            logger.warning(
+                "executor shutdown client disconnected before response completed"
+            )
+        finally:
+            self.server.request_shutdown()
+
     def _run_watermark(self, operation: str) -> None:
+        operation_id: str | None = None
         try:
             request = self._read_json_body()
             operation_id, input_file, output_file, asset_files = (
@@ -167,6 +267,18 @@ class ExecutorHandler(BaseHTTPRequestHandler):
             return
         except ValueError as exc:
             self._write_error(HTTPStatus.BAD_REQUEST, "invalid_request", str(exc))
+            return
+        except ExecutorShuttingDownError:
+            logger.warning(
+                "executor rejected watermark because it is shutting down: operation=%s operation_id=%s",
+                operation,
+                operation_id,
+            )
+            self._write_error(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "shutting_down",
+                "executor is shutting down",
+            )
             return
         except ExecutionBusyError as exc:
             self._write_json(
@@ -392,6 +504,13 @@ class ExecutorHandler(BaseHTTPRequestHandler):
                 after_seq,
             )
             return
+        except ExecutionNotFoundError:
+            logger.info(
+                "executor event stream ended after execution release: execution_id=%s after_sequence=%s",
+                execution_id,
+                after_seq,
+            )
+            return
         logger.info(
             "executor event stream ended: execution_id=%s after_sequence=%s",
             execution_id,
@@ -438,6 +557,7 @@ def serve(
     port: int,
     store: ExecutionStore | None = None,
     runner_name: str = "babeldoc",
+    cache_folder: Path | str | None = None,
 ):
     if not _is_loopback_host(host):
         logger.warning(
@@ -446,18 +566,34 @@ def serve(
             "ensure only intended peers can reach it",
             host,
         )
-    runner = _create_runner(runner_name)
+    resolved_cache_folder = get_executor_cache_folder(cache_folder)
+    # Wipe crash-leftover SQLite files in the executor-only cache folder before serving.
+    clear_cache_files(cache_folder=resolved_cache_folder)
+    runner = _create_runner(runner_name, cache_folder=resolved_cache_folder)
     if store is None and isinstance(runner, MultiprocessExecutionRunner):
         runner.warmup()
+    actual_store = store or ExecutionStore(runner)
     server = ExecutorServer(
         (host, port),
-        store or ExecutionStore(runner),
+        actual_store,
     )
     logger.info("starting executor on %s:%s", host, port)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        try:
+            actual_store.mark_shutting_down()
+            actual_store.abort_current()
+            actual_store.wait_for_idle(timeout=5.0)
+        finally:
+            server.server_close()
 
 
-def _create_runner(runner_name: str):
+def _create_runner(
+    runner_name: str,
+    *,
+    cache_folder: Path | str | None = None,
+):
     if runner_name == "babeldoc":
         from babeldoc.tools.executor.babeldoc_adapter import run_babeldoc_request
 
@@ -470,6 +606,7 @@ def _create_runner(runner_name: str):
                 "babeldoc.format.pdf.high_level",
                 "babeldoc.docvision.rpc_doclayout8",
             ),
+            cache_folder=cache_folder,
         )
         return runner
     if runner_name == "fake":

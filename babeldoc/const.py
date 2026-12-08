@@ -6,7 +6,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-__version__ = "0.8.1"
+__version__ = "0.8.2"
 
 CACHE_FOLDER = Path.home() / ".cache" / "babeldoc"
 

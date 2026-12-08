@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import multiprocessing
+import os
 import shutil
 import threading
 import time
@@ -11,9 +12,23 @@ from pathlib import Path
 from typing import Any
 
 from babeldoc.tools.executor.protocol import WorkerEvent
+from babeldoc.translator import cache as cache_module
+from babeldoc.translator.cache import clear_cache_files
+from babeldoc.translator.cache import set_cache_folder
 
+EXECUTOR_CACHE_FOLDER_ENV = "BABELDOC_EXECUTOR_CACHE_FOLDER"
 ProcessTarget = Callable[[dict[str, Any], Any, Any], None]
 logger = logging.getLogger(__name__)
+
+
+def get_executor_cache_folder(cache_folder: Path | str | None = None) -> Path:
+    """Return the isolated SQLite cache directory used by the HTTP executor."""
+    if cache_folder is not None:
+        return Path(cache_folder)
+    env_value = os.environ.get(EXECUTOR_CACHE_FOLDER_ENV, "").strip()
+    if env_value:
+        return Path(env_value)
+    return cache_module.CACHE_FOLDER / "executor"
 
 
 def _configure_child_logging() -> None:
@@ -35,8 +50,11 @@ def _run_process_target(
     request: dict[str, Any],
     progress_send,
     cancel_recv,
+    cache_folder: Path | str | None = None,
 ) -> None:
     _configure_child_logging()
+    if cache_folder is not None:
+        set_cache_folder(cache_folder)
     task_id = _task_id(request)
     started_at = time.monotonic()
     logger.info("executor subprocess target starting: task_id=%s", task_id)
@@ -204,6 +222,7 @@ class MultiprocessExecutionRunner(ExecutionRunner):
         preload_modules: Iterable[str] = (),
         poll_seconds: float = 0.05,
         join_timeout_seconds: float = 1.0,
+        cache_folder: Path | str | None = None,
     ):
         self._target = target
         self._start_method = start_method
@@ -213,6 +232,11 @@ class MultiprocessExecutionRunner(ExecutionRunner):
         self._context = multiprocessing.get_context(start_method)
         self._poll_seconds = poll_seconds
         self._join_timeout_seconds = join_timeout_seconds
+        self._cache_folder = Path(cache_folder) if cache_folder is not None else None
+        self._run_lock = threading.Lock()
+
+    def _resolve_cache_folder(self) -> Path:
+        return get_executor_cache_folder(self._cache_folder)
 
     def warmup(self) -> None:
         if self._start_method != "forkserver":
@@ -239,26 +263,60 @@ class MultiprocessExecutionRunner(ExecutionRunner):
         emit: Callable[[WorkerEvent], None],
         abort_event: threading.Event,
     ) -> None:
+        with self._run_lock:
+            self._run_locked(request, emit, abort_event)
+
+    def _run_locked(
+        self,
+        request: dict[str, Any],
+        emit: Callable[[WorkerEvent], None],
+        abort_event: threading.Event,
+    ) -> None:
         task_id = _task_id(request)
+        if abort_event.is_set():
+            logger.warning(
+                "executor execution aborted before cache clear and spawn: task_id=%s",
+                task_id,
+            )
+            return
+
+        cache_folder = self._resolve_cache_folder()
+        clear_cache_files(cache_folder=cache_folder, raise_on_error=True)
+
         progress_recv, progress_send = self._context.Pipe(duplex=False)
         cancel_recv, cancel_send = self._context.Pipe(duplex=False)
         process = self._context.Process(
             target=_run_process_target,
-            args=(self._target, request, progress_send, cancel_recv),
+            args=(
+                self._target,
+                request,
+                progress_send,
+                cancel_recv,
+                str(cache_folder),
+            ),
         )
-        started_at = time.monotonic()
-        process.start()
-        logger.info(
-            "executor subprocess started: task_id=%s pid=%s start_elapsed=%.3fs",
-            task_id,
-            process.pid,
-            time.monotonic() - started_at,
-        )
-        progress_send.close()
-        cancel_recv.close()
-
         terminal_seen = False
+        process_started = False
         try:
+            if abort_event.is_set():
+                logger.warning(
+                    "executor execution aborted before subprocess start: task_id=%s",
+                    task_id,
+                )
+                return
+
+            started_at = time.monotonic()
+            process.start()
+            process_started = True
+            logger.info(
+                "executor subprocess started: task_id=%s pid=%s start_elapsed=%.3fs",
+                task_id,
+                process.pid,
+                time.monotonic() - started_at,
+            )
+            progress_send.close()
+            cancel_recv.close()
+
             while True:
                 if abort_event.is_set():
                     logger.warning(
@@ -331,10 +389,15 @@ class MultiprocessExecutionRunner(ExecutionRunner):
                         self._emit_missing_terminal_error(process.exitcode, emit)
                     return
         finally:
-            self._send_cancel(cancel_send)
-            cancel_send.close()
-            progress_recv.close()
-            self._stop_process(process)
+            if process_started:
+                self._send_cancel(cancel_send)
+            _close_quietly(cancel_send)
+            _close_quietly(progress_recv)
+            _close_quietly(progress_send)
+            _close_quietly(cancel_recv)
+            if process_started or process.pid is not None:
+                self._stop_process(process)
+            clear_cache_files(cache_folder=cache_folder)
 
     @staticmethod
     def _coerce_event(item: Any) -> WorkerEvent:
@@ -393,6 +456,8 @@ class MultiprocessExecutionRunner(ExecutionRunner):
         )
 
     def _stop_process(self, process: multiprocessing.Process) -> None:
+        if process.pid is None:
+            return
         if not process.is_alive():
             process.join(timeout=0)
             return
@@ -410,6 +475,13 @@ class MultiprocessExecutionRunner(ExecutionRunner):
             )
             process.kill()
             process.join()
+
+
+def _close_quietly(handle: Any) -> None:
+    try:
+        handle.close()
+    except OSError:
+        return
 
 
 def _task_id(request: dict[str, Any]) -> str:
