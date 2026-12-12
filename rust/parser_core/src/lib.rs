@@ -1348,8 +1348,20 @@ impl Parser {
         let mut text_ops = Vec::new();
         let mut clip_text = false;
         let mut clip_ctm = ID;
-        while let Some(oper) = lexer.operation()? {
+        while let Some(mut oper) = lexer.operation()? {
             let op = oper.op.as_str();
+            // Some producers omit the phase. Repair only an otherwise valid dash
+            // array, before both text-clip serialization and operand-stack handling.
+            if op == "d"
+                && let [Token::Array(pattern)] = oper.args.as_slice()
+                && pattern
+                    .iter()
+                    .all(|n| n.number().is_ok_and(|v| v.is_finite() && v >= 0.0))
+                && (pattern.is_empty() || pattern.iter().any(|n| n.number().is_ok_and(|v| v > 0.0)))
+            {
+                log::warn!(target: "babeldoc.parser", "Missing line dash phase; assuming zero.");
+                oper.args.push(Token::Int(0));
+            }
             if state.in_text && op != "BT" {
                 text_ops.push(serialize_op(op, &oper.args))
             }
