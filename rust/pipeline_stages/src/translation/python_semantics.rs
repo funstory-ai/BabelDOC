@@ -40,7 +40,7 @@ pub fn clean_json_output(input: &str) -> String {
     if output.ends_with("```") {
         output.truncate(output.len() - 3);
     }
-    sanitize_json_control_chars(python_strip(&output))
+    sanitize_json_response(python_strip(&output))
 }
 
 fn push_sanitized_in_string_char(out: &mut String, ch: char) {
@@ -53,7 +53,7 @@ fn push_sanitized_in_string_char(out: &mut String, ch: char) {
     }
 }
 
-fn sanitize_json_control_chars(input: &str) -> String {
+fn sanitize_json_response(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut in_string = false;
     let mut pending_backslash = false;
@@ -61,15 +61,14 @@ fn sanitize_json_control_chars(input: &str) -> String {
         if in_string {
             if pending_backslash {
                 pending_backslash = false;
-                if ch <= '\u{1f}' {
-                    // Close the pending backslash literally before sanitizing C0,
-                    // so trailing `\"` cannot be escaped by `\` + dropped C0.
-                    out.push_str("\\\\");
-                    push_sanitized_in_string_char(&mut out, ch);
-                } else {
+                // An unknown escape such as \alpha is a literal backslash in
+                // the translation. Leave Unicode escapes for the JSON decoder.
+                if matches!(ch, '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' | 'u') {
                     out.push('\\');
-                    out.push(ch);
+                } else {
+                    out.push_str("\\\\");
                 }
+                push_sanitized_in_string_char(&mut out, ch);
                 continue;
             }
             match ch {
@@ -87,6 +86,15 @@ fn sanitize_json_control_chars(input: &str) -> String {
                 '"' => {
                     in_string = true;
                     out.push('"');
+                }
+                ']' | '}' => {
+                    // Only remove a trailing separator, not an empty entry.
+                    if let Some(prefix) = out.trim_end().strip_suffix(',')
+                        && !prefix.trim_end().ends_with(['[', '{', ',', ':'])
+                    {
+                        out.remove(prefix.len());
+                    }
+                    out.push(ch);
                 }
                 '\n' | '\r' | '\t' => out.push(ch),
                 ch if ch <= '\u{1f}' => out.push(' '),
@@ -736,3 +744,40 @@ fn dump_string(value: &str, out: &mut String) {
     out.push('"');
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{clean_json_output, json_loads};
+    use crate::translation::{llm_only::interpret_response, term_extraction::parse_terms};
+
+    #[test]
+    fn preserves_literal_backslashes_in_translations() {
+        let response = r#"[{"id":0,"output":"Área \alpha: 9"}]"#;
+        let result = interpret_response(response, &["Area alpha: 9".into()], false);
+        assert_eq!(result.error, None);
+        assert!(result.fallback_indices.is_empty());
+        assert_eq!(result.items[0].output, r"Área \alpha: 9");
+    }
+
+    #[test]
+    fn accepts_trailing_commas_in_term_lists_without_changing_text() {
+        let terms = parse_terms(
+            r#"<json>[{"src":"A,]","tgt":"B,}", },
+                       {"src":"C","tgt":"D"},
+                     ]</json>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            terms,
+            vec![("A,]".into(), "B,}".into()), ("C".into(), "D".into())]
+        );
+    }
+
+    #[test]
+    fn leaves_json_escapes_and_string_delimiters_alone() {
+        let valid = r#"["\"a,}b\"","\\","\/","\b\f\n\r\t","\u03b1","a,]"]"#;
+        assert_eq!(clean_json_output(valid), valid);
+        for input in [r#"["\u12x4"]"#, "[,]", "{,}", "[1,,]", r#"{"a":,}"#] {
+            assert!(json_loads(&clean_json_output(input)).is_err(), "{input}");
+        }
+    }
+}
