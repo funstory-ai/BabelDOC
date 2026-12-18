@@ -379,6 +379,10 @@ fn make_local_comp(
 }
 
 fn update_local_formula(f: &mut LocalFormula) -> Result<(), StageError> {
+    if f.characters.is_empty() {
+        // 无字符公式（行内公式为矢量曲线时）：`bounding_box` 已由曲线包围盒给出
+        return Ok(());
+    }
     f.bounding_box = fh::compute_formula_bounding_box(&f.characters).map_err(failed)?;
     Ok(())
 }
@@ -398,6 +402,223 @@ fn formula_text(cs: &[ParagraphFinderCharacter]) -> Result<String, StageError> {
 
 fn formula_layout(cs: &[ParagraphFinderCharacter]) -> bool {
     cs.iter().all(has_formula_layout)
+}
+
+fn box_overlap_area(a: &BoundingBox, b: &BoundingBox) -> Option<f64> {
+    let dx = a.x2.min(b.x2) - a.x.max(b.x);
+    let dy = a.y2.min(b.y2) - a.y.max(b.y);
+    if dx > 0.0 && dy > 0.0 {
+        Some(dx * dy)
+    } else {
+        None
+    }
+}
+
+/// 行内公式（像 `S(f)`、`f_in` 这种混排在正文里的数学）在这类 PDF 里往往被
+/// 画成**矢量曲线**而不是字符：字符级的公式识别看不到它们，段落里就不会生成
+/// 占位符，翻译后的正文会直接盖住这些曲线（读者看到的就是“字母消失”）。
+/// 这里把落在一行文字中间、又不属于任何已有公式的“孤立曲线簇”提升成一个
+/// 无字符的公式组合，后续的占位符与重排逻辑即可照常保留它们。
+fn promote_inline_curve_formulas(
+    paragraphs: &mut [LocalParagraph],
+    curves: &mut Vec<ParagraphFinderCurve>,
+) -> Result<(), StageError> {
+    if paragraphs.is_empty() || curves.is_empty() {
+        return Ok(());
+    }
+    let formula_boxes: Vec<BoundingBox> = paragraphs
+        .iter()
+        .flat_map(|p| p.compositions.iter())
+        .filter_map(|comp| match comp {
+            LocalComposition::Formula(f) => Some(f.bounding_box),
+            _ => None,
+        })
+        .collect();
+    let mut used = vec![false; curves.len()];
+    for p in paragraphs.iter_mut() {
+        if *p.source.ocr_state() == babeldoc_ir::ParagraphOcrState::InvisibleMetadataSkip {
+            continue;
+        }
+        let existing = std::mem::take(&mut p.compositions);
+        let mut out = Vec::with_capacity(existing.len());
+        for comp in existing {
+            let LocalComposition::Line {
+                bounding_box,
+                characters,
+            } = comp
+            else {
+                out.push(comp);
+                continue;
+            };
+            if characters.len() < 2 {
+                out.push(LocalComposition::Line {
+                    bounding_box,
+                    characters,
+                });
+                continue;
+            }
+            let line_height = bounding_box.y2 - bounding_box.y;
+            if line_height <= 0.0 {
+                out.push(LocalComposition::Line {
+                    bounding_box,
+                    characters,
+                });
+                continue;
+            }
+            let mut candidates: Vec<(usize, BoundingBox)> = Vec::new();
+            for (i, curve) in curves.iter().enumerate() {
+                if used[i] {
+                    continue;
+                }
+                let b = *curve.bounding_box();
+                let center_y = (b.y + b.y2) / 2.0;
+                if center_y < bounding_box.y || center_y > bounding_box.y2 {
+                    continue;
+                }
+                if b.x < bounding_box.x - 1.0 || b.x2 > bounding_box.x2 + 1.0 {
+                    continue;
+                }
+                if b.y2 - b.y > line_height * 1.6 || b.x2 - b.x < 0.2 {
+                    continue;
+                }
+                if formula_boxes
+                    .iter()
+                    .any(|fb| box_overlap_area(fb, &b).is_some())
+                {
+                    continue;
+                }
+                let cluster_area = ((b.x2 - b.x) * (b.y2 - b.y)).max(1e-6);
+                let covered: f64 = characters
+                    .iter()
+                    .filter_map(|c| box_overlap_area(c.bounding_box(), &b))
+                    .sum();
+                if covered > cluster_area * 0.5 {
+                    continue;
+                }
+                candidates.push((i, b));
+            }
+            if candidates.is_empty() {
+                out.push(LocalComposition::Line {
+                    bounding_box,
+                    characters,
+                });
+                continue;
+            }
+            candidates.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+            let gap_tolerance = line_height * 0.8;
+            let mut clusters: Vec<Vec<(usize, BoundingBox)>> = Vec::new();
+            for cand in candidates {
+                match clusters.last_mut() {
+                    Some(last)
+                        if cand.1.x - last.last().expect("nonempty").1.x2 <= gap_tolerance =>
+                    {
+                        last.push(cand);
+                    }
+                    _ => clusters.push(vec![cand]),
+                }
+            }
+            let mut insertions: Vec<(usize, BoundingBox, Vec<ParagraphFinderCurve>)> = Vec::new();
+            for cluster in clusters {
+                let boxes = cluster.iter().map(|(_, b)| *b).collect::<Vec<_>>();
+                let cluster_box = union_boxes(&boxes)?;
+                let Some(position) = characters
+                    .iter()
+                    .position(|c| c.bounding_box().x > cluster_box.x)
+                else {
+                    continue;
+                };
+                if position == 0 {
+                    continue;
+                }
+                let cluster_curves = cluster
+                    .iter()
+                    .map(|(i, _)| {
+                        used[*i] = true;
+                        curves[*i].clone()
+                    })
+                    .collect();
+                insertions.push((position, cluster_box, cluster_curves));
+            }
+            if insertions.is_empty() {
+                out.push(LocalComposition::Line {
+                    bounding_box,
+                    characters,
+                });
+                continue;
+            }
+            insertions.sort_by_key(|(position, _, _)| *position);
+            let mut insertions_iter = insertions.into_iter().peekable();
+            let mut chunk: Vec<ParagraphFinderCharacter> = Vec::new();
+            for (index, character) in characters.into_iter().enumerate() {
+                while insertions_iter
+                    .peek()
+                    .is_some_and(|(position, _, _)| *position <= index)
+                {
+                    let (_, formula_box, formula_curves) =
+                        insertions_iter.next().expect("peeked insertion");
+                    if !chunk.is_empty() {
+                        out.push(make_local_comp(
+                            std::mem::take(&mut chunk),
+                            false,
+                            None,
+                            false,
+                            Vec::new(),
+                        )?);
+                    }
+                    out.push(LocalComposition::Formula(LocalFormula {
+                        bounding_box: formula_box,
+                        characters: Vec::new(),
+                        curves: formula_curves,
+                        forms: Vec::new(),
+                        x_offset: 0.0,
+                        y_offset: 0.0,
+                        x_advance: 0.0,
+                        line_id: None,
+                        is_corner_mark: false,
+                        protection_reasons: Vec::new(),
+                    }));
+                }
+                chunk.push(character);
+            }
+            while let Some((_, formula_box, formula_curves)) = insertions_iter.next() {
+                if !chunk.is_empty() {
+                    out.push(make_local_comp(
+                        std::mem::take(&mut chunk),
+                        false,
+                        None,
+                        false,
+                        Vec::new(),
+                    )?);
+                }
+                out.push(LocalComposition::Formula(LocalFormula {
+                    bounding_box: formula_box,
+                    characters: Vec::new(),
+                    curves: formula_curves,
+                    forms: Vec::new(),
+                    x_offset: 0.0,
+                    y_offset: 0.0,
+                    x_advance: 0.0,
+                    line_id: None,
+                    is_corner_mark: false,
+                    protection_reasons: Vec::new(),
+                }));
+            }
+            if !chunk.is_empty() {
+                out.push(make_local_comp(chunk, false, None, false, Vec::new())?);
+            }
+        }
+        p.compositions = out;
+    }
+    if used.iter().any(|v| *v) {
+        let mut kept = Vec::with_capacity(curves.len());
+        for (i, curve) in curves.drain(..).enumerate() {
+            if !used[i] {
+                kept.push(curve);
+            }
+        }
+        *curves = kept;
+    }
+    Ok(())
 }
 
 fn font_ids(
@@ -604,10 +825,17 @@ fn merge_formulas(paragraphs: &mut [LocalParagraph]) -> Result<(), StageError> {
                 let LocalComposition::Formula(a) = &p.compositions[i] else {
                     continue;
                 };
+                if a.characters.is_empty() {
+                    // 无字符公式（曲线公式）不参与合并：合并会丢掉它的曲线
+                    continue;
+                }
                 for j in i + 1..len {
                     let LocalComposition::Formula(b) = &p.compositions[j] else {
                         continue;
                     };
+                    if b.characters.is_empty() {
+                        continue;
+                    }
                     let aa = &a.bounding_box;
                     let bb = &b.bounding_box;
                     if layout_cache[i].is_none() {
@@ -1247,6 +1475,7 @@ pub fn process(
         let mut forms = pf_page.forms().clone();
 
         classify(&pf_page, document.fonts(), config, &mut local_paras)?;
+        promote_inline_curve_formulas(&mut local_paras, &mut curves)?;
         comma_formulas(&mut local_paras)?;
         merge_formulas(&mut local_paras)?;
         if !config.skip_formula_offset_calculation {

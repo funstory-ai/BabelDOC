@@ -189,7 +189,23 @@ fn update_formula_data(f: &mut LocalFormula) -> Result<(), StageError> {
                 .any(|s| s.is_some_and(|s| c.char_unicode.as_deref() == Some(s)))
     };
     if f.pdf_character.is_empty() {
-        return Err(StageError::failed("min() iterable argument is empty"));
+        // 无字符公式（行内公式是矢量曲线时）：包围盒取曲线并集
+        if f.pdf_curve.is_empty() {
+            return Err(StageError::failed("min() iterable argument is empty"));
+        }
+        let mut x = f64::INFINITY;
+        let mut y = f64::INFINITY;
+        let mut x2 = f64::NEG_INFINITY;
+        let mut y2 = f64::NEG_INFINITY;
+        for curve in &f.pdf_curve {
+            let b = curve.r#box;
+            x = x.min(b.x);
+            y = y.min(b.y);
+            x2 = x2.max(b.x2);
+            y2 = y2.max(b.y2);
+        }
+        f.r#box = BoundingBox { x, y, x2, y2 };
+        return Ok(());
     }
     let eligible = f.pdf_character.iter().any(|c| !ignored(c));
     let (mut x, mut y, mut x2, mut y2) = (
@@ -711,8 +727,12 @@ impl TypesettingUnit {
                     is_passthrough_unit: false,
                 });
             }
-            let (minx, miny, maxx, maxy) =
-                bounds(chars.iter().filter_map(|c| c.visual_bbox.as_ref()))?;
+            let (minx, miny, maxx, maxy) = if chars.is_empty() {
+                // 无字符公式：包围盒稍后由重定位后的曲线给出
+                (0.0, 0.0, 0.0, 0.0)
+            } else {
+                bounds(chars.iter().filter_map(|c| c.visual_bbox.as_ref()))?
+            };
             let mut nf = LocalFormula {
                 r#box: BoundingBox {
                     x: minx,
