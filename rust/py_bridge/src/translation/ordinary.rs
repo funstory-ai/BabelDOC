@@ -364,7 +364,8 @@ pub(crate) fn build_input(
                     .iter()
                     .filter(|ch| is_cid_placeholder(&sf_char_text(ch)))
                     .count();
-                let hint_source = cid_count as f64 <= formula.characters.len() as f64 * 0.8;
+                let hint_source = !formula.characters.is_empty()
+                    && cid_count as f64 <= formula.characters.len() as f64 * 0.8;
                 let source_chars = character_text(&formula.characters);
                 let placeholder = stage::formula_placeholder(
                     regex,
