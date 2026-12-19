@@ -919,15 +919,12 @@ impl Parser {
         let mut pages = Vec::new();
         for (n, id, raw, rotate, resources, data) in views {
             observer.page_start()?;
-            let crop = if !self
-                .config
-                .visual_roundtrip_mode
-                && [90, 270].contains(&rotate.rem_euclid(360))
-            {
-                [raw[1], raw[2], raw[3], raw[0]]
-            } else {
-                raw
-            };
+            // Page content (and every coordinate in the pipeline) stays in the
+            // page's unrotated user space, so the crop box must stay as-is too.
+            // Swapping it for 90/270-rotated pages produced an out-of-order box
+            // (y = page width) that made the writer shift all content by one
+            // page width, blanking rotated pages.
+            let crop = raw;
             self.page_number = ir::PageNumber(n as u32);
             self.page_object_id = ir::PageObjectId(id.0);
             self.cropbox = to_bbox(crop);
