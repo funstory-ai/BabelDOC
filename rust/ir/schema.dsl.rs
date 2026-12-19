@@ -563,6 +563,12 @@ struct Character {
     #[stage(read = [ScanDetection, LayoutParser, ParagraphFinder, StylesAndFormulas, Translation, AddDebugInformation, Writer], write = [Parser, Typesetting])]
     vertical: bool,
 
+    /// Text rotation in degrees counter-clockwise (0 or 270 for text drawn
+    /// top-to-bottom). Needed to replay rotated text with the right glyph
+    /// orientation.
+    #[stage(read = [ScanDetection, LayoutParser, ParagraphFinder, StylesAndFormulas, Translation, AddDebugInformation, Writer], write = [Parser, Typesetting])]
+    rotation: f64,
+
     #[stage(read = [ScanDetection, LayoutParser, StylesAndFormulas, Translation, AddDebugInformation, Writer], write = [Parser, ParagraphFinder, Typesetting])]
     scale: Option<f64>,
 

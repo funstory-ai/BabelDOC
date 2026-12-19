@@ -312,6 +312,7 @@ fn dummy(source: &ParagraphFinderCharacter, b: BoundingBox) -> ParagraphFinderCh
         RenderOrder::OcrForeground { sub: 0 },
         b.x2 - b.x,
         *source.vertical(),
+        *source.rotation(),
         *source.scale(),
         false,
         None,

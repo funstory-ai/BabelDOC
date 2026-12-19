@@ -1340,6 +1340,12 @@ impl TransferBuilder {
             .unwrap_or(0);
         let advance = value.getattr("advance")?.extract::<Option<f64>>()?.unwrap_or(0.0);
         let vertical = value.getattr("vertical")?.extract::<Option<bool>>()?.unwrap_or(false);
+        let rotation = value
+            .getattr("rotation")
+            .ok()
+            .and_then(|v| v.extract::<Option<f64>>().ok())
+            .flatten()
+            .unwrap_or(0.0);
         let scale = value.getattr("scale")?.extract::<Option<f64>>()?;
         let is_debug_overlay = value
             .getattr("debug_info")?
@@ -1377,6 +1383,7 @@ impl TransferBuilder {
             RenderOrder::Original { order, sub },
             advance,
             vertical,
+            rotation,
             scale,
             is_debug_overlay,
             formula_layout_id,
