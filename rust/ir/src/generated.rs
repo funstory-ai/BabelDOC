@@ -3674,6 +3674,7 @@ pub struct ParserCharacter {
     render_order: RenderOrder,
     advance: f64,
     vertical: bool,
+    rotation: f64,
     scale: Option<f64>,
     is_debug_overlay: bool,
     payload: ParserCharacterPayload,
@@ -3686,6 +3687,7 @@ impl ParserCharacter {
         render_order: RenderOrder,
         advance: f64,
         vertical: bool,
+        rotation: f64,
         scale: Option<f64>,
         is_debug_overlay: bool,
         payload: ParserCharacterPayload,
@@ -3696,6 +3698,7 @@ impl ParserCharacter {
             render_order,
             advance,
             vertical,
+            rotation,
             scale,
             is_debug_overlay,
             payload,
@@ -3746,6 +3749,15 @@ impl ParserCharacter {
     pub fn set_vertical(&mut self, value: bool) {
         self.vertical = value;
     }
+    pub fn rotation(&self) -> &f64 {
+        &self.rotation
+    }
+    pub fn rotation_mut(&mut self) -> &mut f64 {
+        &mut self.rotation
+    }
+    pub fn set_rotation(&mut self, value: f64) {
+        self.rotation = value;
+    }
     pub fn scale(&self) -> &Option<f64> {
         &self.scale
     }
@@ -3783,6 +3795,7 @@ impl ParserCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             payload,
@@ -3798,6 +3811,7 @@ impl ParserCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             payload,
@@ -3810,6 +3824,7 @@ impl ParserCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             payload,
@@ -3823,6 +3838,7 @@ pub struct ScanDetectionCharacter {
     render_order: RenderOrder,
     advance: f64,
     vertical: bool,
+    rotation: f64,
     scale: Option<f64>,
     is_debug_overlay: bool,
     payload: ScanDetectionCharacterPayload,
@@ -3831,6 +3847,7 @@ impl ScanDetectionCharacter {
     // [READ-ONLY in ScanDetection] no set_bounding_box / bounding_box_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.bounding_box)
     // [READ-ONLY in ScanDetection] no set_advance / advance_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.advance)
     // [READ-ONLY in ScanDetection] no set_vertical / vertical_mut — write: allowed in Parser, Typesetting (dsl: Character.vertical)
+    // [READ-ONLY in ScanDetection] no set_rotation / rotation_mut — write: allowed in Parser, Typesetting (dsl: Character.rotation)
     // [READ-ONLY in ScanDetection] no set_scale / scale_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.scale)
     // [READ-ONLY in ScanDetection] no set_is_debug_overlay / is_debug_overlay_mut — write: allowed in Parser, Typesetting (dsl: Character.is_debug_overlay)
     // [INVISIBLE in ScanDetection] no formula_layout_id / set_formula_layout_id / formula_layout_id_mut — read: allowed in ParagraphFinder, StylesAndFormulas; write: allowed in ParagraphFinder (dsl: Character.formula_layout_id)
@@ -3841,6 +3858,7 @@ impl ScanDetectionCharacter {
         render_order: RenderOrder,
         advance: f64,
         vertical: bool,
+        rotation: f64,
         scale: Option<f64>,
         is_debug_overlay: bool,
         payload: ScanDetectionCharacterPayload,
@@ -3851,6 +3869,7 @@ impl ScanDetectionCharacter {
             render_order,
             advance,
             vertical,
+            rotation,
             scale,
             is_debug_overlay,
             payload,
@@ -3883,6 +3902,9 @@ impl ScanDetectionCharacter {
     pub fn vertical(&self) -> &bool {
         &self.vertical
     }
+    pub fn rotation(&self) -> &f64 {
+        &self.rotation
+    }
     pub fn scale(&self) -> &Option<f64> {
         &self.scale
     }
@@ -3902,6 +3924,7 @@ impl ScanDetectionCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             payload,
@@ -3915,6 +3938,7 @@ pub struct LayoutParserCharacter {
     render_order: RenderOrder,
     advance: f64,
     vertical: bool,
+    rotation: f64,
     scale: Option<f64>,
     is_debug_overlay: bool,
     payload: LayoutParserCharacterPayload,
@@ -3925,6 +3949,7 @@ impl LayoutParserCharacter {
     // [READ-ONLY in LayoutParser] no set_render_order / render_order_mut — write: allowed in Parser, ScanDetection, Typesetting (dsl: Character.render_order)
     // [READ-ONLY in LayoutParser] no set_advance / advance_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.advance)
     // [READ-ONLY in LayoutParser] no set_vertical / vertical_mut — write: allowed in Parser, Typesetting (dsl: Character.vertical)
+    // [READ-ONLY in LayoutParser] no set_rotation / rotation_mut — write: allowed in Parser, Typesetting (dsl: Character.rotation)
     // [READ-ONLY in LayoutParser] no set_scale / scale_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.scale)
     // [READ-ONLY in LayoutParser] no set_is_debug_overlay / is_debug_overlay_mut — write: allowed in Parser, Typesetting (dsl: Character.is_debug_overlay)
     // [INVISIBLE in LayoutParser] no formula_layout_id / set_formula_layout_id / formula_layout_id_mut — read: allowed in ParagraphFinder, StylesAndFormulas; write: allowed in ParagraphFinder (dsl: Character.formula_layout_id)
@@ -3935,6 +3960,7 @@ impl LayoutParserCharacter {
         render_order: RenderOrder,
         advance: f64,
         vertical: bool,
+        rotation: f64,
         scale: Option<f64>,
         is_debug_overlay: bool,
         payload: LayoutParserCharacterPayload,
@@ -3945,6 +3971,7 @@ impl LayoutParserCharacter {
             render_order,
             advance,
             vertical,
+            rotation,
             scale,
             is_debug_overlay,
             payload,
@@ -3964,6 +3991,9 @@ impl LayoutParserCharacter {
     }
     pub fn vertical(&self) -> &bool {
         &self.vertical
+    }
+    pub fn rotation(&self) -> &f64 {
+        &self.rotation
     }
     pub fn scale(&self) -> &Option<f64> {
         &self.scale
@@ -3985,6 +4015,7 @@ impl LayoutParserCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             formula_layout_id,
@@ -3999,6 +4030,7 @@ pub struct ParagraphFinderCharacter {
     render_order: RenderOrder,
     advance: f64,
     vertical: bool,
+    rotation: f64,
     scale: Option<f64>,
     is_debug_overlay: bool,
     formula_layout_id: Option<LayoutId>,
@@ -4007,6 +4039,7 @@ pub struct ParagraphFinderCharacter {
 impl ParagraphFinderCharacter {
     // [READ-ONLY in ParagraphFinder] no set_render_order / render_order_mut — write: allowed in Parser, ScanDetection, Typesetting (dsl: Character.render_order)
     // [READ-ONLY in ParagraphFinder] no set_vertical / vertical_mut — write: allowed in Parser, Typesetting (dsl: Character.vertical)
+    // [READ-ONLY in ParagraphFinder] no set_rotation / rotation_mut — write: allowed in Parser, Typesetting (dsl: Character.rotation)
     // [READ-ONLY in ParagraphFinder] no set_is_debug_overlay / is_debug_overlay_mut — write: allowed in Parser, Typesetting (dsl: Character.is_debug_overlay)
     pub fn new(
         style: StyleId,
@@ -4014,6 +4047,7 @@ impl ParagraphFinderCharacter {
         render_order: RenderOrder,
         advance: f64,
         vertical: bool,
+        rotation: f64,
         scale: Option<f64>,
         is_debug_overlay: bool,
         formula_layout_id: Option<LayoutId>,
@@ -4025,6 +4059,7 @@ impl ParagraphFinderCharacter {
             render_order,
             advance,
             vertical,
+            rotation,
             scale,
             is_debug_overlay,
             formula_layout_id,
@@ -4063,6 +4098,9 @@ impl ParagraphFinderCharacter {
     }
     pub fn vertical(&self) -> &bool {
         &self.vertical
+    }
+    pub fn rotation(&self) -> &f64 {
+        &self.rotation
     }
     pub fn scale(&self) -> &Option<f64> {
         &self.scale
@@ -4104,6 +4142,7 @@ impl ParagraphFinderCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             formula_layout_id: self.formula_layout_id,
@@ -4118,6 +4157,7 @@ pub struct StylesAndFormulasCharacter {
     render_order: RenderOrder,
     advance: f64,
     vertical: bool,
+    rotation: f64,
     scale: Option<f64>,
     is_debug_overlay: bool,
     formula_layout_id: Option<LayoutId>,
@@ -4129,6 +4169,7 @@ impl StylesAndFormulasCharacter {
     // [READ-ONLY in StylesAndFormulas] no set_render_order / render_order_mut — write: allowed in Parser, ScanDetection, Typesetting (dsl: Character.render_order)
     // [READ-ONLY in StylesAndFormulas] no set_advance / advance_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.advance)
     // [READ-ONLY in StylesAndFormulas] no set_vertical / vertical_mut — write: allowed in Parser, Typesetting (dsl: Character.vertical)
+    // [READ-ONLY in StylesAndFormulas] no set_rotation / rotation_mut — write: allowed in Parser, Typesetting (dsl: Character.rotation)
     // [READ-ONLY in StylesAndFormulas] no set_scale / scale_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.scale)
     // [READ-ONLY in StylesAndFormulas] no set_is_debug_overlay / is_debug_overlay_mut — write: allowed in Parser, Typesetting (dsl: Character.is_debug_overlay)
     // [READ-ONLY in StylesAndFormulas] no set_formula_layout_id / formula_layout_id_mut — write: allowed in ParagraphFinder (dsl: Character.formula_layout_id)
@@ -4139,6 +4180,7 @@ impl StylesAndFormulasCharacter {
         render_order: RenderOrder,
         advance: f64,
         vertical: bool,
+        rotation: f64,
         scale: Option<f64>,
         is_debug_overlay: bool,
         formula_layout_id: Option<LayoutId>,
@@ -4150,6 +4192,7 @@ impl StylesAndFormulasCharacter {
             render_order,
             advance,
             vertical,
+            rotation,
             scale,
             is_debug_overlay,
             formula_layout_id,
@@ -4170,6 +4213,9 @@ impl StylesAndFormulasCharacter {
     }
     pub fn vertical(&self) -> &bool {
         &self.vertical
+    }
+    pub fn rotation(&self) -> &f64 {
+        &self.rotation
     }
     pub fn scale(&self) -> &Option<f64> {
         &self.scale
@@ -4193,6 +4239,7 @@ impl StylesAndFormulasCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             payload,
@@ -4208,6 +4255,7 @@ impl StylesAndFormulasCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             payload,
@@ -4223,6 +4271,7 @@ impl StylesAndFormulasCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             payload,
@@ -4236,6 +4285,7 @@ pub struct TranslationCharacter {
     render_order: RenderOrder,
     advance: f64,
     vertical: bool,
+    rotation: f64,
     scale: Option<f64>,
     is_debug_overlay: bool,
     payload: TranslationCharacterPayload,
@@ -4246,6 +4296,7 @@ impl TranslationCharacter {
     // [READ-ONLY in Translation] no set_render_order / render_order_mut — write: allowed in Parser, ScanDetection, Typesetting (dsl: Character.render_order)
     // [READ-ONLY in Translation] no set_advance / advance_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.advance)
     // [READ-ONLY in Translation] no set_vertical / vertical_mut — write: allowed in Parser, Typesetting (dsl: Character.vertical)
+    // [READ-ONLY in Translation] no set_rotation / rotation_mut — write: allowed in Parser, Typesetting (dsl: Character.rotation)
     // [READ-ONLY in Translation] no set_scale / scale_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.scale)
     // [READ-ONLY in Translation] no set_is_debug_overlay / is_debug_overlay_mut — write: allowed in Parser, Typesetting (dsl: Character.is_debug_overlay)
     // [INVISIBLE in Translation] no formula_layout_id / set_formula_layout_id / formula_layout_id_mut — read: allowed in ParagraphFinder, StylesAndFormulas; write: allowed in ParagraphFinder (dsl: Character.formula_layout_id)
@@ -4256,6 +4307,7 @@ impl TranslationCharacter {
         render_order: RenderOrder,
         advance: f64,
         vertical: bool,
+        rotation: f64,
         scale: Option<f64>,
         is_debug_overlay: bool,
         payload: TranslationCharacterPayload,
@@ -4266,6 +4318,7 @@ impl TranslationCharacter {
             render_order,
             advance,
             vertical,
+            rotation,
             scale,
             is_debug_overlay,
             payload,
@@ -4285,6 +4338,9 @@ impl TranslationCharacter {
     }
     pub fn vertical(&self) -> &bool {
         &self.vertical
+    }
+    pub fn rotation(&self) -> &f64 {
+        &self.rotation
     }
     pub fn scale(&self) -> &Option<f64> {
         &self.scale
@@ -4305,6 +4361,7 @@ impl TranslationCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             payload,
@@ -4320,6 +4377,7 @@ impl TranslationCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             payload,
@@ -4333,6 +4391,7 @@ pub struct AddDebugInformationCharacter {
     render_order: RenderOrder,
     advance: f64,
     vertical: bool,
+    rotation: f64,
     scale: Option<f64>,
     is_debug_overlay: bool,
     payload: AddDebugInformationCharacterPayload,
@@ -4343,6 +4402,7 @@ impl AddDebugInformationCharacter {
     // [READ-ONLY in AddDebugInformation] no set_render_order / render_order_mut — write: allowed in Parser, ScanDetection, Typesetting (dsl: Character.render_order)
     // [READ-ONLY in AddDebugInformation] no set_advance / advance_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.advance)
     // [READ-ONLY in AddDebugInformation] no set_vertical / vertical_mut — write: allowed in Parser, Typesetting (dsl: Character.vertical)
+    // [READ-ONLY in AddDebugInformation] no set_rotation / rotation_mut — write: allowed in Parser, Typesetting (dsl: Character.rotation)
     // [READ-ONLY in AddDebugInformation] no set_scale / scale_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.scale)
     // [READ-ONLY in AddDebugInformation] no set_is_debug_overlay / is_debug_overlay_mut — write: allowed in Parser, Typesetting (dsl: Character.is_debug_overlay)
     // [INVISIBLE in AddDebugInformation] no formula_layout_id / set_formula_layout_id / formula_layout_id_mut — read: allowed in ParagraphFinder, StylesAndFormulas; write: allowed in ParagraphFinder (dsl: Character.formula_layout_id)
@@ -4353,6 +4413,7 @@ impl AddDebugInformationCharacter {
         render_order: RenderOrder,
         advance: f64,
         vertical: bool,
+        rotation: f64,
         scale: Option<f64>,
         is_debug_overlay: bool,
         payload: AddDebugInformationCharacterPayload,
@@ -4363,6 +4424,7 @@ impl AddDebugInformationCharacter {
             render_order,
             advance,
             vertical,
+            rotation,
             scale,
             is_debug_overlay,
             payload,
@@ -4383,6 +4445,9 @@ impl AddDebugInformationCharacter {
     pub fn vertical(&self) -> &bool {
         &self.vertical
     }
+    pub fn rotation(&self) -> &f64 {
+        &self.rotation
+    }
     pub fn scale(&self) -> &Option<f64> {
         &self.scale
     }
@@ -4402,6 +4467,7 @@ impl AddDebugInformationCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             payload,
@@ -4415,6 +4481,7 @@ pub struct TypesettingCharacter {
     render_order: RenderOrder,
     advance: f64,
     vertical: bool,
+    rotation: f64,
     scale: Option<f64>,
     is_debug_overlay: bool,
     payload: TypesettingCharacterPayload,
@@ -4427,6 +4494,7 @@ impl TypesettingCharacter {
         render_order: RenderOrder,
         advance: f64,
         vertical: bool,
+        rotation: f64,
         scale: Option<f64>,
         is_debug_overlay: bool,
         payload: TypesettingCharacterPayload,
@@ -4437,6 +4505,7 @@ impl TypesettingCharacter {
             render_order,
             advance,
             vertical,
+            rotation,
             scale,
             is_debug_overlay,
             payload,
@@ -4487,6 +4556,15 @@ impl TypesettingCharacter {
     pub fn set_vertical(&mut self, value: bool) {
         self.vertical = value;
     }
+    pub fn rotation(&self) -> &f64 {
+        &self.rotation
+    }
+    pub fn rotation_mut(&mut self) -> &mut f64 {
+        &mut self.rotation
+    }
+    pub fn set_rotation(&mut self, value: f64) {
+        self.rotation = value;
+    }
     pub fn scale(&self) -> &Option<f64> {
         &self.scale
     }
@@ -4521,6 +4599,7 @@ impl TypesettingCharacter {
             render_order: self.render_order,
             advance: self.advance,
             vertical: self.vertical,
+            rotation: self.rotation,
             scale: self.scale,
             is_debug_overlay: self.is_debug_overlay,
             payload,
@@ -4534,6 +4613,7 @@ pub struct WriterCharacter {
     render_order: RenderOrder,
     advance: f64,
     vertical: bool,
+    rotation: f64,
     scale: Option<f64>,
     is_debug_overlay: bool,
     payload: WriterCharacterPayload,
@@ -4544,6 +4624,7 @@ impl WriterCharacter {
     // [READ-ONLY in Writer] no set_render_order / render_order_mut — write: allowed in Parser, ScanDetection, Typesetting (dsl: Character.render_order)
     // [READ-ONLY in Writer] no set_advance / advance_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.advance)
     // [READ-ONLY in Writer] no set_vertical / vertical_mut — write: allowed in Parser, Typesetting (dsl: Character.vertical)
+    // [READ-ONLY in Writer] no set_rotation / rotation_mut — write: allowed in Parser, Typesetting (dsl: Character.rotation)
     // [READ-ONLY in Writer] no set_scale / scale_mut — write: allowed in Parser, ParagraphFinder, Typesetting (dsl: Character.scale)
     // [READ-ONLY in Writer] no set_is_debug_overlay / is_debug_overlay_mut — write: allowed in Parser, Typesetting (dsl: Character.is_debug_overlay)
     // [INVISIBLE in Writer] no formula_layout_id / set_formula_layout_id / formula_layout_id_mut — read: allowed in ParagraphFinder, StylesAndFormulas; write: allowed in ParagraphFinder (dsl: Character.formula_layout_id)
@@ -4554,6 +4635,7 @@ impl WriterCharacter {
         render_order: RenderOrder,
         advance: f64,
         vertical: bool,
+        rotation: f64,
         scale: Option<f64>,
         is_debug_overlay: bool,
         payload: WriterCharacterPayload,
@@ -4564,6 +4646,7 @@ impl WriterCharacter {
             render_order,
             advance,
             vertical,
+            rotation,
             scale,
             is_debug_overlay,
             payload,
@@ -4583,6 +4666,9 @@ impl WriterCharacter {
     }
     pub fn vertical(&self) -> &bool {
         &self.vertical
+    }
+    pub fn rotation(&self) -> &f64 {
+        &self.rotation
     }
     pub fn scale(&self) -> &Option<f64> {
         &self.scale

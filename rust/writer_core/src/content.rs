@@ -237,6 +237,7 @@ struct CharacterRef<'a> {
     bounding_box: BoundingBox,
     render_order: RenderOrder,
     vertical: bool,
+    rotation: f64,
     is_debug_overlay: bool,
     override_graphic_state: Option<&'static str>,
     payload: CharacterPayloadRef<'a>,
@@ -1306,6 +1307,7 @@ fn writer_render_page<'a>(page: &'a WriterIrPage, o: &BuildOptions) -> Result<Re
             bounding_box: *ch.bounding_box(),
             render_order: ch.render_order().clone(),
             vertical: *ch.vertical(),
+            rotation: *ch.rotation(),
             is_debug_overlay: *ch.is_debug_overlay(),
             override_graphic_state: None,
             payload: CharacterPayloadRef::from_writer(ch.payload()),
@@ -1428,6 +1430,7 @@ fn writer_render_page<'a>(page: &'a WriterIrPage, o: &BuildOptions) -> Result<Re
                         bounding_box: *value.bounding_box(),
                         render_order: value.render_order().clone(),
                         vertical: *value.vertical(),
+                        rotation: *value.rotation(),
                         is_debug_overlay: *value.is_debug_overlay(),
                         override_graphic_state: fg_override,
                         payload: CharacterPayloadRef::from_writer(value.payload()),
@@ -1447,6 +1450,7 @@ fn writer_render_page<'a>(page: &'a WriterIrPage, o: &BuildOptions) -> Result<Re
                                 ch.render_order().clone()
                             },
                             vertical: *ch.vertical(),
+            rotation: *ch.rotation(),
                             is_debug_overlay: *ch.is_debug_overlay(),
                             override_graphic_state: formula_override,
                             payload: CharacterPayloadRef::from_styles_and_formulas(ch.payload()),
@@ -1495,6 +1499,7 @@ fn writer_render_page<'a>(page: &'a WriterIrPage, o: &BuildOptions) -> Result<Re
                     bounding_box: *ch.bounding_box(),
                     render_order: ch.render_order().clone(),
                     vertical: *ch.vertical(),
+            rotation: *ch.rotation(),
                     is_debug_overlay: *ch.is_debug_overlay(),
                     override_graphic_state: None,
                     payload: CharacterPayloadRef::from_writer(ch.payload()),
@@ -1559,6 +1564,7 @@ fn scan_render_page<'a>(page: &'a ScanDetectionIrPage) -> RenderPage<'a> {
             bounding_box: *ch.bounding_box(),
             render_order: ch.render_order().clone(),
             vertical: *ch.vertical(),
+            rotation: *ch.rotation(),
             is_debug_overlay: *ch.is_debug_overlay(),
             override_graphic_state: None,
             payload: CharacterPayloadRef::from_scan(ch.payload()),
@@ -1628,6 +1634,7 @@ fn layout_parser_render_page<'a>(
             bounding_box: *ch.bounding_box(),
             render_order: ch.render_order().clone(),
             vertical: *ch.vertical(),
+            rotation: *ch.rotation(),
             is_debug_overlay: *ch.is_debug_overlay(),
             override_graphic_state: None,
             payload: CharacterPayloadRef::from_layout_parser(ch.payload()),
@@ -1692,6 +1699,7 @@ fn paragraph_finder_render_page<'a>(page: &'a ParagraphFinderIrPage) -> RenderPa
             bounding_box: *ch.bounding_box(),
             render_order: ch.render_order().clone(),
             vertical: *ch.vertical(),
+            rotation: *ch.rotation(),
             is_debug_overlay: *ch.is_debug_overlay(),
             override_graphic_state: None,
             payload: CharacterPayloadRef::from_paragraph_finder(ch.payload()),
@@ -1706,6 +1714,7 @@ fn paragraph_finder_render_page<'a>(page: &'a ParagraphFinderIrPage) -> RenderPa
                     bounding_box: *ch.bounding_box(),
                     render_order: ch.render_order().clone(),
                     vertical: *ch.vertical(),
+            rotation: *ch.rotation(),
                     is_debug_overlay: *ch.is_debug_overlay(),
                     override_graphic_state: None,
                     payload: CharacterPayloadRef::from_paragraph_finder(ch.payload()),
@@ -2538,10 +2547,23 @@ fn render_character(
     );
     let isolate = has_passthrough || debug || is_clip_mode;
     let b = c.bounding_box;
-    let x = if c.vertical { b.x2 } else { b.x };
-    let y = b.y;
+    // Text rotated -90 (270) reads top-to-bottom: it needs the opposite
+    // orientation and anchoring from 90-degree vertical text.
+    let flipped = c.vertical && c.rotation < 0.;
+    let x = if c.vertical {
+        if flipped {
+            b.x
+        } else {
+            b.x2
+        }
+    } else {
+        b.x
+    };
+    let y = if flipped { b.y2 } else { b.y };
     let font_name = font_id.unwrap_or("None");
-    let orient = if c.vertical {
+    let orient = if flipped {
+        "0 -1 1 0"
+    } else if c.vertical {
         "0 1 -1 0"
     } else {
         "1 0 0 1"

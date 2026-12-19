@@ -52,6 +52,7 @@ pub(super) enum Buffered {
         font_descent: f64,
         font_xref: i64,
         vertical: bool,
+        rotation: f64,
         xid: i64,
         order: i64,
         snap: Snapshot,
@@ -676,7 +677,8 @@ impl Parser {
                                 .visual_roundtrip_mode
                                 || st.mode != 3)
                                 && ((-0.1..=0.1).contains(&rotation)
-                                    || (89.9..=90.1).contains(&rotation))
+                                    || (89.9..=90.1).contains(&rotation)
+                                    || (-90.1..=-89.9).contains(&rotation))
                             {
                                 let clipped = if st.has_clip {
                                     match st.clip_bbox {
@@ -710,6 +712,7 @@ impl Parser {
                                         .unwrap_or(0.),
                                     font_xref: f.xref,
                                     vertical: m[0] == 0. && m[3] == 0.,
+                                    rotation,
                                     xid,
                                     order,
                                     snap: *snap,
@@ -784,6 +787,7 @@ impl Parser {
                     font_descent,
                     font_xref,
                     vertical,
+                    rotation,
                     xid,
                     order,
                     snap,
@@ -830,6 +834,7 @@ impl Parser {
                         render_order,
                         advance,
                         vertical,
+                        rotation,
                         None,
                         false,
                         ir::ParserCharacterPayload::SourceGlyph {

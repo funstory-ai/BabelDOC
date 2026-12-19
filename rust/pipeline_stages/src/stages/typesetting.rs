@@ -61,6 +61,7 @@ struct LocalCharacter {
     char_unicode: Option<String>,
     scale: Option<f64>,
     vertical: bool,
+    rotation: f64,
     advance: f64,
     is_debug_overlay: bool,
     is_passthrough_unit: bool,
@@ -140,6 +141,7 @@ fn read_sf_character(
         char_unicode,
         scale: *c.scale(),
         vertical: *c.vertical(),
+        rotation: *c.rotation(),
         advance: *c.advance(),
         is_debug_overlay,
         is_passthrough_unit: true,
@@ -627,6 +629,7 @@ impl TypesettingUnit {
                 char_unicode: ch.char_unicode.clone(),
                 scale: Some(scale),
                 vertical: ch.vertical,
+                rotation: ch.rotation,
                 advance: if ch.advance != 0.0 {
                     ch.advance * scale
                 } else {
@@ -702,6 +705,7 @@ impl TypesettingUnit {
                     char_unicode: ch.char_unicode.clone(),
                     scale: Some(scale),
                     vertical: ch.vertical,
+                    rotation: ch.rotation,
                     advance: if ch.advance != 0.0 {
                         ch.advance * scale
                     } else {
@@ -811,6 +815,7 @@ impl TypesettingUnit {
             RenderOrder::OcrForeground { sub: i64::MAX },
             width,
             false,
+            0.0,
             Some(scale),
             self.debug_info,
             TypesettingCharacterPayload::RenderedGlyph {
@@ -872,6 +877,7 @@ fn materialize_local_char(c: &LocalCharacter, styles: &mut StylePool) -> Typeset
         RenderOrder::OcrForeground { sub: i64::MAX },
         c.advance,
         c.vertical,
+        c.rotation,
         c.scale,
         c.is_debug_overlay,
         payload,
@@ -2241,6 +2247,7 @@ fn to_sf_from_add_debug_char(
         ch.render_order().clone(),
         *ch.advance(),
         *ch.vertical(),
+        *ch.rotation(),
         *ch.scale(),
         *ch.is_debug_overlay(),
         None,
