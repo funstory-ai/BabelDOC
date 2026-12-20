@@ -5,7 +5,6 @@ PDF operations retain the existing writer's subprocess and fallback behavior.
 """
 
 import logging
-from pathlib import Path
 from types import SimpleNamespace
 
 import pymupdf
@@ -127,8 +126,7 @@ class WriterFileService:
         if self.glossary_path is None or glossary is None:
             return None
         self.glossary_path.parent.mkdir(parents=True, exist_ok=True)
-        with Path(self.glossary_path).open("w", encoding="utf-8-sig") as output:
-            output.write(glossary.to_csv())
+        glossary.write_csv(self.glossary_path)
         return str(self.glossary_path)
 
     def close(self):
