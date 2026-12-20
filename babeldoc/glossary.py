@@ -216,6 +216,18 @@ class Glossary:
         dict_writer.writerows(dict_data)
         return buffer.getvalue()
 
+    def write_csv(self, path: str | Path) -> None:
+        """Write the glossary to ``path`` as UTF-8 with BOM.
+
+        Both this module and the Rust pipeline terminate CSV records with
+        ``\\r\\n``. Passing ``newline=""`` writes those terminators verbatim;
+        the default text-mode translation on Windows would turn each ``\\r\\n``
+        into ``\\r\\r\\n``, showing a blank line between records in spreadsheet
+        tools.
+        """
+        with Path(path).open("w", encoding="utf-8-sig", newline="") as output:
+            output.write(self.to_csv())
+
     def __repr__(self):
         return f"Glossary(name='{self.name}', num_entries={len(self.entries)})"
 
