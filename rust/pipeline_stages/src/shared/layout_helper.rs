@@ -32,6 +32,33 @@ const BULLET_PATTERN: &str =
     r"^[■•⚫⬤◆◇○●◦‣⁃▪▫∗†‡¹²³⁴⁵⁶⁷⁸⁹⁰₁₂₃₄₅₆₇₈₉₀ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ¶※⁑⁂⁕⁎⁜❧☙⁋‖‽·]";
 pub static BULLET_POINT_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(BULLET_PATTERN).expect("literal bullet regex"));
+
+// ASCII list markers are extremely common in technical documents ("- item",
+// "* item", "1. item", "1.2) item"). The typographic BULLET_POINT_PATTERN above
+// does not cover them, so such lists used to be squashed into a single
+// paragraph (issue #640). A marker must be followed by whitespace and then
+// content, or directly by a letter when the PDF forgot the space
+// ("-New sensor and post-processing algorithm …"); values like "-5 mm" or
+// "1.5 mm" at the start of a wrapped line therefore do not match.
+const LIST_MARKER_PATTERN: &str =
+    r"^\s*(?:[-–—*+](?:\s+\S|\p{L})|\d{1,3}(?:\.\d{1,3})*[.)]\s+\S)";
+pub static LIST_MARKER_LINE_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(LIST_MARKER_PATTERN).expect("literal list marker regex"));
+
+pub fn is_list_marker_line(text: &str) -> bool {
+    LIST_MARKER_LINE_PATTERN.is_match(text)
+}
+
+/// True when the line contains nothing but the marker itself. Such PDFs draw
+/// the dash as its own text run, slightly off the text baseline
+/// ("- New sensor …" arrives as "-" plus "New sensor …").
+pub fn is_lone_list_marker(text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty()
+        && t.chars().count() <= 2
+        && t.chars().all(|c| matches!(c, '-' | '–' | '—' | '*' | '+'))
+}
+
 pub static SPACE_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s+").expect("literal whitespace regex"));
 
