@@ -181,8 +181,15 @@ impl WorkingParagraph {
             let vertical = *first.vertical();
             let scope = char_scope(first).cloned();
             let indent = if let Some(first_line) = self.lines.first() {
+                // A list item is already hanging-indented by its marker: the
+                // few points between the marker and the block's left edge must
+                // not turn into an extra first-line indent, which typesetting
+                // would render as a visible shift of the translated line.
                 match first_line.characters().first() {
-                    Some(c) => char_visual(c)?.x - b.x > 1.,
+                    Some(c) => {
+                        char_visual(c)?.x - b.x > 1.
+                            && !lh::is_list_marker_line(&text_chars(first_line.characters()))
+                    }
                     None => false,
                 }
             } else {
@@ -249,6 +256,13 @@ impl WorkingParagraph {
             }
             separators.sort_by(|a, b| b.total_cmp(a));
         }
+        let mut heights = bounds
+            .iter()
+            .map(|(lo, hi)| hi - lo)
+            .filter(|h| *h > 0.5)
+            .collect::<Vec<_>>();
+        heights.sort_by(f64::total_cmp);
+        let median_char_height = median(&heights);
         let mut lists = vec![vec![]; separators.len() + 1];
         for (ch, b) in cs.into_iter().zip(bounds) {
             let center = (b.0 + b.1) / 2.;
@@ -260,6 +274,53 @@ impl WorkingParagraph {
                 slot += 1;
             }
             lists[slot].push(ch);
+        }
+        // Degenerate case: stacked lines whose ink touches vertically leave no
+        // empty 0.25pt strip, so several visual lines collapse into one "line"
+        // (issue #640). Split any such over-tall line by clustering characters
+        // on the distance between their bbox centers.
+        if median_char_height > 0. && max - min >= 5. {
+            let threshold = median_char_height * 0.75;
+            let mut split_lists: Vec<Vec<ParagraphFinderCharacter>> = Vec::with_capacity(lists.len());
+            for list in lists {
+                if list.len() < 2 {
+                    split_lists.push(list);
+                    continue;
+                }
+                let mut lo = f64::INFINITY;
+                let mut hi = f64::NEG_INFINITY;
+                for ch in &list {
+                    let b = *ch.bounding_box();
+                    lo = lo.min(b.y);
+                    hi = hi.max(b.y2);
+                }
+                if hi - lo <= median_char_height * 1.6 {
+                    split_lists.push(list);
+                    continue;
+                }
+                let mut order = list;
+                order.sort_by(|a, b| {
+                    let ca = (a.bounding_box().y + a.bounding_box().y2) / 2.;
+                    let cb = (b.bounding_box().y + b.bounding_box().y2) / 2.;
+                    cb.total_cmp(&ca)
+                });
+                let mut chunk: Vec<ParagraphFinderCharacter> = Vec::new();
+                let mut prev: Option<f64> = None;
+                for ch in order {
+                    let center = (ch.bounding_box().y + ch.bounding_box().y2) / 2.;
+                    if let Some(pc) = prev {
+                        if (pc - center).abs() > threshold && !chunk.is_empty() {
+                            split_lists.push(std::mem::take(&mut chunk));
+                        }
+                    }
+                    prev = Some(center);
+                    chunk.push(ch);
+                }
+                if !chunk.is_empty() {
+                    split_lists.push(chunk);
+                }
+            }
+            lists = split_lists;
         }
         let mut existing = std::mem::take(&mut self.lines);
         for cs in lists {
@@ -588,7 +649,22 @@ fn process_page(
                     .last()
                     .is_some_and(|last| char_scope(last) != char_scope(&ch));
                 let unicode = ch.char_unicode_cow();
-                if (layout.id != old.id
+                // A run split can fall inside a word ("execute|d from the GUI."):
+                // no gap, no space, same baseline. Never start a paragraph there.
+                let split_inside_word = p.direct_chars.last().is_some_and(|last| {
+                    let lb = char_visual(last).unwrap_or(b);
+                    let lc = last.char_unicode_cow();
+                    let both_word = |s: Option<&str>| {
+                        s.and_then(|s| s.chars().next()).is_some_and(|c| c.is_alphanumeric())
+                    };
+                    both_word(lc.as_deref())
+                        && both_word(unicode.as_deref())
+                        && (lb.y - b.y).abs() < (b.y2 - b.y).max(lb.y2 - lb.y) * 0.3
+                        && (b.x - lb.x2).abs() < (b.y2 - b.y).max(lb.y2 - lb.y) * 0.4
+                });
+                if split_inside_word && !different_xobj {
+                    // keep the glyph in the current paragraph
+                } else if (layout.id != old.id
                     && !SPACE_REGEX
                         .find(unicode.as_deref().unwrap_or(""))
                         .is_some_and(|m| m.start() == 0))
@@ -676,7 +752,9 @@ fn process_page(
             let bullet = curr
                 .characters()
                 .first()
-                .is_some_and(lh::is_bullet_point);
+                .is_some_and(lh::is_bullet_point)
+                || lh::is_list_marker_line(&text_chars(curr.characters()))
+                || lh::is_lone_list_marker(&text_chars(curr.characters()));
             if DOTS_PATTERN.is_match(&text)
                 || (inputs.config.split_short_lines
                     && b.x2 - b.x < width * inputs.config.short_line_split_factor)
@@ -710,6 +788,8 @@ fn process_page(
         }
         i += 1;
     }
+
+    merge_wrapped_lines(&mut paras)?;
 
     if inputs.config.merge_alternating_line_numbers.unwrap_or(true) {
         let mut i = 0;
@@ -788,6 +868,8 @@ fn process_page(
         p.render_order = order;
     }
 
+    align_list_items(&mut paras)?;
+
     let final_paragraphs = paras
         .into_iter()
         .enumerate()
@@ -854,6 +936,150 @@ fn process_page(
         curves,
         forms,
     ))
+}
+
+/// A wrapped line of a list item often starts left of its marker (at the page
+/// margin), which stretches the paragraph box to the left. Re-anchoring the box
+/// on the marker keeps the translated item aligned with its sibling bullets
+/// instead of sticking out to the left.
+fn align_list_items(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageError> {
+    for p in paras.iter_mut() {
+        let Some(first_line) = p.lines.first() else {
+            continue;
+        };
+        if !lh::is_list_marker_line(&text_chars(first_line.characters())) {
+            continue;
+        }
+        let Some(c) = first_line.characters().first() else {
+            continue;
+        };
+        let x = char_visual(c)?.x;
+        if let Some(bx) = p.bounding_box.as_mut() {
+            if x > bx.x + 1. {
+                bx.x = x;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn merge_wrapped_lines(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageError> {
+    let mut i = 0;
+    while i + 1 < paras.len() {
+        // A dash drawn as its own run belongs to the line below it, not to the
+        // item above: prepend it instead of appending it.
+        if let (Some(last), Some(first)) = (paras[i].lines.last(), paras[i + 1].lines.first()) {
+            let lone_marker = paras[i].lines.len() == 1
+                && lh::is_lone_list_marker(&text_chars(last.characters()));
+            let ab = *last.bounding_box();
+            let bb = *first.bounding_box();
+            let h = bb.y2 - bb.y;
+            let adjacent = h > 0.5 && (ab.y - bb.y2).abs() < h * 1.6;
+            if lone_marker && adjacent && paras[i].scope == paras[i + 1].scope {
+                // Fold the dash into the first line of the item below so the
+                // rebuilt paragraph keeps "- text" on one visual line.
+                let marker = paras.remove(i);
+                let mb = marker.lines.last().map(|l| *l.bounding_box());
+                let mut chars: Vec<_> = marker
+                    .lines
+                    .last()
+                    .map(|l| l.characters().to_vec())
+                    .unwrap_or_default();
+                let target = &mut paras[i];
+                if let (Some(first), Some(mb)) = (target.lines.first_mut(), mb) {
+                    chars.extend(first.characters().iter().cloned());
+                    let fb = *first.bounding_box();
+                    let merged = BoundingBox {
+                        x: fb.x.min(mb.x),
+                        y: fb.y.min(mb.y),
+                        x2: fb.x2.max(mb.x2),
+                        y2: fb.y2.max(mb.y2),
+                    };
+                    *first = ParagraphFinderLine::new(merged, chars);
+                }
+                target.update(false)?;
+                continue;
+            }
+        }
+        let (mergeable, same_line) = {
+            let a = &paras[i];
+            let b = &paras[i + 1];
+            match (a.lines.last(), b.lines.first()) {
+                (Some(a_last), Some(b_first)) => {
+                    let ab = *a_last.bounding_box();
+                    let bb = *b_first.bounding_box();
+                    let h = bb.y2 - bb.y;
+                    let a_text = text_chars(a_last.characters());
+                    let b_text = text_chars(b_first.characters());
+                    let aligned = (bb.x - ab.x).abs() < h * 1.5;
+                    let contiguous = h > 0.5 && (ab.y - bb.y2).abs() < h * 0.8;
+                    let same_baseline =
+                        h > 0.5 && (bb.y2 - ab.y2).abs() < h * 0.6 && (bb.y - ab.y).abs() < h * 0.6;
+                    let rule_a = is_rule_line(&a_text);
+                    let rule_b = is_rule_line(&b_text);
+                    let marker_b = lh::is_list_marker_line(&b_text);
+                    // Pieces drawn on one baseline ("------ 3. Enhancements -----")
+                    // are one visual line, never two paragraphs. A list item that
+                    // starts on the same baseline keeps its own boundary, but
+                    // decorative rule fragments are exactly what has to be joined.
+                    let hgap = bb.x - ab.x2;
+                    let one_line = same_baseline && hgap > -h && hgap < h * 2.5 && !marker_b;
+                    let wrapped = aligned
+                        && contiguous
+                        && !rule_a
+                        && !rule_b
+                        && !marker_b
+                        && !a_text.trim_matches(python_space).is_empty();
+                    (a.scope == b.scope && (one_line || wrapped), one_line)
+                }
+                _ => (false, false),
+            }
+        };
+        // Fold only when the right-hand block is a single line: a multi-line
+        // block merged this way would lose every line but the first.
+        if mergeable && same_line && paras[i + 1].lines.len() == 1 {
+            // Same visual line: fold the glyphs into the last line instead of
+            // appending a second line for the same baseline.
+            let tail = paras.remove(i + 1);
+            let tb = tail.lines.first().map(|l| *l.bounding_box());
+            let tail_chars = tail
+                .lines
+                .first()
+                .map(|l| l.characters().to_vec())
+                .unwrap_or_default();
+            let target = &mut paras[i];
+            if let (Some(tb), Some(last)) = (tb, target.lines.last_mut()) {
+                let lb = *last.bounding_box();
+                let mut merged: Vec<_> = last.characters().to_vec();
+                merged.extend(tail_chars);
+                let box_ = BoundingBox {
+                    x: lb.x.min(tb.x),
+                    y: lb.y.min(tb.y),
+                    x2: lb.x2.max(tb.x2),
+                    y2: lb.y2.max(tb.y2),
+                };
+                *last = ParagraphFinderLine::new(box_, merged);
+            }
+            target.update(false)?;
+        } else if mergeable {
+            let mut tail = paras.remove(i + 1);
+            paras[i].lines.append(&mut tail.lines);
+            paras[i].update(false)?;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Decorative rules and separators ("------", "=====") are never merged into
+/// their neighbours nor used as a merge target.
+fn is_rule_line(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.chars().count() >= 3
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '-' | '_' | '=' | '*' | '.' | '·' | '—' | '–' | ' '))
 }
 
 fn fix_overlap(
