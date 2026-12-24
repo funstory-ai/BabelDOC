@@ -290,7 +290,7 @@ impl WorkingParagraph {
                 let mut lo = f64::INFINITY;
                 let mut hi = f64::NEG_INFINITY;
                 for ch in &list {
-                    let b = char_visual(ch)?;
+                    let b = *ch.bounding_box();
                     lo = lo.min(b.y);
                     hi = hi.max(b.y2);
                 }
@@ -662,7 +662,7 @@ fn process_page(
                         && (lb.y - b.y).abs() < (b.y2 - b.y).max(lb.y2 - lb.y) * 0.3
                         && (b.x - lb.x2).abs() < (b.y2 - b.y).max(lb.y2 - lb.y) * 0.4
                 });
-                if split_inside_word {
+                if split_inside_word && !different_xobj {
                     // keep the glyph in the current paragraph
                 } else if (layout.id != old.id
                     && !SPACE_REGEX
@@ -1001,7 +1001,7 @@ fn merge_wrapped_lines(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageErr
                 continue;
             }
         }
-        let mergeable = {
+        let (mergeable, same_line) = {
             let a = &paras[i];
             let b = &paras[i + 1];
             match (a.lines.last(), b.lines.first()) {
@@ -1015,24 +1015,53 @@ fn merge_wrapped_lines(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageErr
                     let contiguous = h > 0.5 && (ab.y - bb.y2).abs() < h * 0.8;
                     let same_baseline =
                         h > 0.5 && (bb.y2 - ab.y2).abs() < h * 0.6 && (bb.y - ab.y).abs() < h * 0.6;
+                    let rule_a = is_rule_line(&a_text);
                     let rule_b = is_rule_line(&b_text);
+                    let marker_b = lh::is_list_marker_line(&b_text);
                     // Pieces drawn on one baseline ("------ 3. Enhancements -----")
-                    // are one visual line, never two paragraphs.
+                    // are one visual line, never two paragraphs. A list item that
+                    // starts on the same baseline keeps its own boundary, but
+                    // decorative rule fragments are exactly what has to be joined.
                     let hgap = bb.x - ab.x2;
-                    let same_line = same_baseline && hgap > -h && hgap < h * 2.5;
-                    (a.scope == b.scope && same_line)
-                        || (a.scope == b.scope
-                            && aligned
-                            && contiguous
-                            && !is_rule_line(&a_text)
-                            && !rule_b
-                            && !lh::is_list_marker_line(&b_text)
-                            && !a_text.trim_matches(python_space).is_empty())
+                    let one_line = same_baseline && hgap > -h && hgap < h * 2.5 && !marker_b;
+                    let wrapped = aligned
+                        && contiguous
+                        && !rule_a
+                        && !rule_b
+                        && !marker_b
+                        && !a_text.trim_matches(python_space).is_empty();
+                    (a.scope == b.scope && (one_line || wrapped), one_line)
                 }
-                _ => false,
+                _ => (false, false),
             }
         };
-        if mergeable {
+        // Fold only when the right-hand block is a single line: a multi-line
+        // block merged this way would lose every line but the first.
+        if mergeable && same_line && paras[i + 1].lines.len() == 1 {
+            // Same visual line: fold the glyphs into the last line instead of
+            // appending a second line for the same baseline.
+            let tail = paras.remove(i + 1);
+            let tb = tail.lines.first().map(|l| *l.bounding_box());
+            let tail_chars = tail
+                .lines
+                .first()
+                .map(|l| l.characters().to_vec())
+                .unwrap_or_default();
+            let target = &mut paras[i];
+            if let (Some(tb), Some(last)) = (tb, target.lines.last_mut()) {
+                let lb = *last.bounding_box();
+                let mut merged: Vec<_> = last.characters().to_vec();
+                merged.extend(tail_chars);
+                let box_ = BoundingBox {
+                    x: lb.x.min(tb.x),
+                    y: lb.y.min(tb.y),
+                    x2: lb.x2.max(tb.x2),
+                    y2: lb.y2.max(tb.y2),
+                };
+                *last = ParagraphFinderLine::new(box_, merged);
+            }
+            target.update(false)?;
+        } else if mergeable {
             let mut tail = paras.remove(i + 1);
             paras[i].lines.append(&mut tail.lines);
             paras[i].update(false)?;

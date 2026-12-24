@@ -54,9 +54,7 @@ pub fn is_list_marker_line(text: &str) -> bool {
 /// ("- New sensor …" arrives as "-" plus "New sensor …").
 pub fn is_lone_list_marker(text: &str) -> bool {
     let t = text.trim();
-    !t.is_empty()
-        && t.chars().count() <= 2
-        && t.chars().all(|c| matches!(c, '-' | '–' | '—' | '*' | '+'))
+    t.chars().count() == 1 && t.chars().all(|c| matches!(c, '-' | '–' | '—' | '*' | '+'))
 }
 
 pub static SPACE_REGEX: LazyLock<Regex> =
