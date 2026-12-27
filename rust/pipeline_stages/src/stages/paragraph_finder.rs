@@ -124,6 +124,208 @@ fn layout_role_from_label(label: &str) -> ParagraphLayoutRole {
     }
 }
 
+fn toc_row_shape(text: &str) -> bool {
+    let trimmed = text.trim_end_matches(python_space);
+    let digit_start = trimmed
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_ascii_digit())
+        .last()
+        .map_or(trimmed.len(), |(start, _)| start);
+    let label = &trimmed[digit_start..];
+    if !(1..=5).contains(&label.len()) {
+        return false;
+    }
+    let body = &trimmed[..digit_start];
+    let prefix = body.trim_end_matches(|c: char| c == '.' || python_space(c));
+    let leader = &body[prefix.len()..];
+    let dots = leader.chars().filter(|c| *c == '.').count();
+    dots >= 10
+        && leader.chars().all(|c| c == '.' || python_space(c))
+        && prefix.chars().any(char::is_alphabetic)
+        && !prefix.contains("...")
+        && !prefix.contains(['=', '[', ']', '\n', '\r'])
+}
+
+fn working_text(paragraph: &WorkingParagraph) -> String {
+    let mut out = String::new();
+    for character in paragraph.all_chars() {
+        if let Some(text) = character.char_unicode_cow() {
+            out.push_str(&text);
+        }
+    }
+    out
+}
+
+fn mergeable_fragment(paragraph: &WorkingParagraph) -> bool {
+    paragraph.lines.len() == 1
+        && paragraph.direct_chars.is_empty()
+        && paragraph
+            .all_chars()
+            .iter()
+            .all(|character| character.formula_layout_id().is_none())
+}
+
+fn same_text_row(a: &WorkingParagraph, b: &WorkingParagraph) -> bool {
+    if a.scope != b.scope || !mergeable_fragment(a) || !mergeable_fragment(b) {
+        return false;
+    }
+    let (Some(ab), Some(bb)) = (a.bounding_box, b.bounding_box) else {
+        return false;
+    };
+    let overlap = ab.y2.min(bb.y2) - ab.y.max(bb.y);
+    let shorter = (ab.y2 - ab.y).min(bb.y2 - bb.y);
+    overlap > shorter * 0.7
+}
+
+fn merge_toc_fragments(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageError> {
+    let n = paras.len();
+    if n < 2 {
+        return Ok(());
+    }
+    let mut left: Vec<Option<usize>> = vec![None; n];
+    let mut right: Vec<Option<usize>> = vec![None; n];
+    for i in 0..n {
+        let Some(a) = paras[i].bounding_box else {
+            continue;
+        };
+        for j in 0..n {
+            if i == j || !same_text_row(&paras[i], &paras[j]) {
+                continue;
+            }
+            let b = paras[j].bounding_box.unwrap();
+            let right_gap = b.x - a.x2;
+            if (-1.0..=3.0).contains(&right_gap)
+                && b.x > a.x
+                && right[i].is_none_or(|old| b.x < paras[old].bounding_box.unwrap().x)
+            {
+                right[i] = Some(j);
+            }
+            let left_gap = a.x - b.x2;
+            if (-1.0..=3.0).contains(&left_gap)
+                && b.x2 < a.x2
+                && left[i].is_none_or(|old| b.x2 > paras[old].bounding_box.unwrap().x2)
+            {
+                left[i] = Some(j);
+            }
+        }
+    }
+    let mut chains = Vec::new();
+    for start in 0..n {
+        if left[start].is_some() {
+            continue;
+        }
+        let mut chain = vec![start];
+        let mut current = start;
+        while let Some(next) = right[current] {
+            if left[next] != Some(current) || chain.contains(&next) {
+                break;
+            }
+            chain.push(next);
+            current = next;
+        }
+        if chain.len() > 1
+            && chain
+                .windows(2)
+                .all(|pair| pair[1] == pair[0] + 1)
+        {
+            let text = chain
+                .iter()
+                .map(|&index| working_text(&paras[index]))
+                .collect::<String>();
+            if toc_row_shape(&text) {
+                chains.push(chain);
+            }
+        }
+    }
+    let member = chains
+        .iter()
+        .flat_map(|chain| chain.iter().copied())
+        .collect::<HashSet<_>>();
+    let mut rows = chains
+        .iter()
+        .map(|chain| *chain.last().unwrap())
+        .chain((0..n).filter(|index| {
+            !member.contains(index)
+                && mergeable_fragment(&paras[*index])
+                && toc_row_shape(&working_text(&paras[*index]))
+        }))
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    rows.dedup();
+    let valid = chains
+        .iter()
+        .map(|chain| {
+            let rightmost = *chain.last().unwrap();
+            let a = paras[rightmost].bounding_box.unwrap();
+            let ay = (a.y + a.y2) / 2.;
+            rows.iter().any(|&candidate| {
+                if candidate == rightmost
+                    || paras[candidate].scope != paras[rightmost].scope
+                {
+                    return false;
+                }
+                let b = paras[candidate].bounding_box.unwrap();
+                (b.x2 - a.x2).abs() < 3. && ((b.y + b.y2) / 2. - ay).abs() > 5.
+            })
+        })
+        .collect::<Vec<_>>();
+    if !valid.iter().any(|value| *value) {
+        return Ok(());
+    }
+    let plans = chains
+        .into_iter()
+        .zip(valid)
+        .filter(|(_, valid)| *valid)
+        .map(|(chain, _)| {
+            let anchor = *chain.iter().min().unwrap();
+            let representative = *chain
+                .iter()
+                .max_by_key(|&&index| {
+                    working_text(&paras[index])
+                        .chars()
+                        .filter(|c| *c == '.')
+                        .count()
+                })
+                .unwrap();
+            let source = &paras[representative];
+            (
+                anchor,
+                chain,
+                source.debug_id.clone(),
+                source.layout_id,
+                source.raw_layout_label.clone(),
+                source.scope.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut slots = paras.drain(..).map(Some).collect::<Vec<_>>();
+    for (anchor, chain, debug_id, layout_id, raw_layout_label, scope) in plans {
+        let mut lines = Vec::new();
+        for index in chain {
+            let paragraph = slots[index].take().unwrap();
+            lines.extend(paragraph.lines);
+        }
+        let mut merged = WorkingParagraph {
+            debug_id,
+            layout_id,
+            raw_layout_label,
+            direct_chars: Vec::new(),
+            lines,
+            bounding_box: None,
+            scope,
+            unicode: Some(String::new()),
+            vertical: false,
+            first_line_indent: false,
+            render_order: None,
+        };
+        merged.update(false)?;
+        slots[anchor] = Some(merged);
+    }
+    *paras = slots.into_iter().flatten().collect();
+    Ok(())
+}
+
 /// Stage-local working paragraph before freezing into `ParagraphFinderParagraph`.
 #[derive(Clone)]
 struct WorkingParagraph {
@@ -750,6 +952,8 @@ fn process_page(
         }
     }
 
+    merge_toc_fragments(&mut paras)?;
+
     for p in &mut paras {
         p.update(true)?;
     }
@@ -934,3 +1138,26 @@ fn fix_overlap(
     Ok(())
 }
 
+#[cfg(test)]
+mod toc_fragment_tests {
+    use super::toc_row_shape;
+
+    #[test]
+    fn fragmented_rows_need_a_complete_leader_and_page_label() {
+        for text in [
+            "2.1 Orchard . . . . . . . . . . 201",
+            "Harbors..........................23",
+        ] {
+            assert!(toc_row_shape(text), "{text}");
+        }
+        for text in [
+            "Orchard . . . . . . . . . 11",
+            "Orchard . · . · . · . · . · 11",
+            "Status = ready ................ 12",
+            "Ellipsis ... continues ........ 12",
+            "Total ........................ 123456",
+        ] {
+            assert!(!toc_row_shape(text), "{text}");
+        }
+    }
+}

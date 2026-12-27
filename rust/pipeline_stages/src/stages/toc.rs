@@ -60,6 +60,13 @@ fn title_run(span: &Range<usize>, first_len: usize) -> (usize, Range<usize>) {
     }
 }
 
+fn layout_label_allowed(label: &str) -> bool {
+    matches!(
+        label,
+        "title" | "plain text" | "text" | "paragraph_hybrid" | "fallback_line"
+    )
+}
+
 /// Indices refer to source glyphs, not UTF-8 offsets or normalized paragraph text.
 pub fn title(
     paragraph: &StylesAndFormulasParagraph,
@@ -71,10 +78,8 @@ pub fn title(
     else {
         return None;
     };
-    if !matches!(
-        raw_layout_label.as_str(),
-        "plain text" | "text" | "paragraph_hybrid" | "fallback_line"
-    ) || *paragraph.ocr_state() != ParagraphOcrState::VisibleVector
+    if !layout_label_allowed(raw_layout_label)
+        || *paragraph.ocr_state() != ParagraphOcrState::VisibleVector
         || *paragraph.vertical()
         || paragraph
             .unicode()
@@ -119,7 +124,10 @@ pub fn title(
                 && p.unicode().as_deref().is_some_and(page_label)
         });
     let mut span = glyph_range(&edges, title_span(&line, detached)?)?;
-    if !page.paragraphs().iter().any(|p| {
+    let context_rows = page
+        .paragraphs()
+        .iter()
+        .filter(|p| {
             p.scope() == paragraph.scope()
                 && p.bounding_box()
                     .is_some_and(|b| (b.x2 - bounds.x2).abs() < 3. && (b.y - bounds.y).abs() > 5.)
@@ -127,7 +135,8 @@ pub fn title(
                     .as_deref()
                     .is_some_and(|s| s.matches(['.', '·']).count() >= 10)
         })
-    {
+        .count();
+    if context_rows == 0 || (raw_layout_label == "title" && context_rows < 3) {
         return None;
     }
     let Source::StyledSourceText { value } = paragraph.content().first()? else {
@@ -233,6 +242,22 @@ mod tests {
         let (run, local) = title_run(&span, 6);
         assert_eq!(run, 0);
         assert!("2.1 Po".as_bytes().get(local).is_none());
+    }
+
+    #[test]
+    fn title_layout_label_must_still_pass_entry_guards() {
+        for label in [
+            "title",
+            "plain text",
+            "text",
+            "paragraph_hybrid",
+            "fallback_line",
+        ] {
+            assert!(layout_label_allowed(label));
+        }
+        for label in ["isolated_formula", "table_cell", "abandon"] {
+            assert!(!layout_label_allowed(label));
+        }
     }
 
     #[test]
