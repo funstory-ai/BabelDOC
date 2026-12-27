@@ -160,14 +160,14 @@ fn working_text(paragraph: &WorkingParagraph) -> String {
 fn mergeable_fragment(paragraph: &WorkingParagraph) -> bool {
     paragraph.lines.len() == 1
         && paragraph.direct_chars.is_empty()
-        && paragraph
-            .all_chars()
+        && paragraph.lines[0]
+            .characters()
             .iter()
             .all(|character| character.formula_layout_id().is_none())
 }
 
 fn same_text_row(a: &WorkingParagraph, b: &WorkingParagraph) -> bool {
-    if a.scope != b.scope || !mergeable_fragment(a) || !mergeable_fragment(b) {
+    if a.scope != b.scope {
         return false;
     }
     let (Some(ab), Some(bb)) = (a.bounding_box, b.bounding_box) else {
@@ -183,14 +183,21 @@ fn merge_toc_fragments(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageErr
     if n < 2 {
         return Ok(());
     }
+    let texts = paras
+        .iter()
+        .map(|paragraph| mergeable_fragment(paragraph).then(|| working_text(paragraph)))
+        .collect::<Vec<_>>();
     let mut left: Vec<Option<usize>> = vec![None; n];
     let mut right: Vec<Option<usize>> = vec![None; n];
     for i in 0..n {
+        if texts[i].is_none() {
+            continue;
+        }
         let Some(a) = paras[i].bounding_box else {
             continue;
         };
         for j in 0..n {
-            if i == j || !same_text_row(&paras[i], &paras[j]) {
+            if i == j || texts[j].is_none() || !same_text_row(&paras[i], &paras[j]) {
                 continue;
             }
             let b = paras[j].bounding_box.unwrap();
@@ -231,7 +238,7 @@ fn merge_toc_fragments(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageErr
         {
             let text = chain
                 .iter()
-                .map(|&index| working_text(&paras[index]))
+                .filter_map(|&index| texts[index].as_deref())
                 .collect::<String>();
             if toc_row_shape(&text) {
                 chains.push(chain);
@@ -246,9 +253,7 @@ fn merge_toc_fragments(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageErr
         .iter()
         .map(|chain| *chain.last().unwrap())
         .chain((0..n).filter(|index| {
-            !member.contains(index)
-                && mergeable_fragment(&paras[*index])
-                && toc_row_shape(&working_text(&paras[*index]))
+            !member.contains(index) && texts[*index].as_deref().is_some_and(toc_row_shape)
         }))
         .collect::<Vec<_>>();
     rows.sort_unstable();
@@ -282,7 +287,9 @@ fn merge_toc_fragments(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageErr
             let representative = *chain
                 .iter()
                 .max_by_key(|&&index| {
-                    working_text(&paras[index])
+                    texts[index]
+                        .as_deref()
+                        .unwrap_or_default()
                         .chars()
                         .filter(|c| *c == '.')
                         .count()
@@ -306,6 +313,7 @@ fn merge_toc_fragments(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageErr
             let paragraph = slots[index].take().unwrap();
             lines.extend(paragraph.lines);
         }
+        add_spaces_between_lines(&mut lines);
         let mut merged = WorkingParagraph {
             debug_id,
             layout_id,
@@ -521,6 +529,31 @@ fn dummy(source: &ParagraphFinderCharacter, b: BoundingBox) -> ParagraphFinderCh
     )
 }
 
+fn add_spaces_between_lines(lines: &mut [ParagraphFinderLine]) {
+    for idx in 0..lines.len().saturating_sub(1) {
+        let last = lines[idx].characters().last().cloned();
+        let next = lines[idx + 1].characters().first().cloned();
+        let (Some(last), Some(next)) = (last, next) else {
+            continue;
+        };
+        let a = *last.bounding_box();
+        let b = *next.bounding_box();
+        let d = b.x - a.x2;
+        if d > 1. {
+            let x = a.x2;
+            lines[idx].characters_mut().push(dummy(
+                &last,
+                BoundingBox {
+                    x,
+                    y: a.y,
+                    x2: x + d,
+                    y2: a.y2,
+                },
+            ));
+        }
+    }
+}
+
 /// Inserts synthetic whitespace characters inside and across lines.
 pub fn add_spaces_to_lines(lines: &mut [ParagraphFinderLine]) -> Result<(), StageError> {
     for line in lines.iter_mut() {
@@ -561,28 +594,7 @@ pub fn add_spaces_to_lines(lines: &mut [ParagraphFinderLine]) -> Result<(), Stag
         }
         line.set_characters(out);
     }
-    for idx in 0..lines.len().saturating_sub(1) {
-        let last = lines[idx].characters().last().cloned();
-        let next = lines[idx + 1].characters().first().cloned();
-        let (Some(last), Some(next)) = (last, next) else {
-            continue;
-        };
-        let a = *last.bounding_box();
-        let b = *next.bounding_box();
-        let d = b.x - a.x2;
-        if d > 1. {
-            let x = a.x2;
-            lines[idx].characters_mut().push(dummy(
-                &last,
-                BoundingBox {
-                    x,
-                    y: a.y,
-                    x2: x + d,
-                    y2: a.y2,
-                },
-            ));
-        }
-    }
+    add_spaces_between_lines(lines);
     Ok(())
 }
 
@@ -1140,7 +1152,50 @@ fn fix_overlap(
 
 #[cfg(test)]
 mod toc_fragment_tests {
-    use super::toc_row_shape;
+    use super::{WorkingParagraph, merge_toc_fragments, toc_row_shape};
+    use babeldoc_ir::{
+        BoundingBox, LayoutId, ParagraphFinderCharacter, ParagraphFinderCharacterPayload,
+        ParagraphFinderLine, RenderOrder, RenderScope, SourceRenderMode, SourceVisibilitySignals,
+        StyleId, UnicodeDecodeStatus,
+    };
+
+    fn fragment(id: &str, text: &str, bounding_box: BoundingBox) -> WorkingParagraph {
+        let character = ParagraphFinderCharacter::new(
+            StyleId(0),
+            bounding_box,
+            RenderOrder::Original { order: 0, sub: 0 },
+            bounding_box.x2 - bounding_box.x,
+            false,
+            Some(1.),
+            false,
+            None,
+            ParagraphFinderCharacterPayload::SourceGlyph {
+                cid: 0,
+                decode: UnicodeDecodeStatus::Decoded {
+                    text: text.to_owned(),
+                },
+                visual_bbox: bounding_box,
+                scope: RenderScope::PageMainStream,
+                render_mode: SourceRenderMode::Fill,
+                visibility: SourceVisibilitySignals::default(),
+            },
+        );
+        let mut paragraph = WorkingParagraph {
+            debug_id: id.to_owned(),
+            layout_id: LayoutId(1),
+            raw_layout_label: "plain text".to_owned(),
+            direct_chars: Vec::new(),
+            lines: vec![ParagraphFinderLine::new(bounding_box, vec![character])],
+            bounding_box: None,
+            scope: RenderScope::PageMainStream,
+            unicode: None,
+            vertical: false,
+            first_line_indent: false,
+            render_order: None,
+        };
+        paragraph.update(false).unwrap();
+        paragraph
+    }
 
     #[test]
     fn fragmented_rows_need_a_complete_leader_and_page_label() {
@@ -1159,5 +1214,50 @@ mod toc_fragment_tests {
         ] {
             assert!(!toc_row_shape(text), "{text}");
         }
+    }
+
+    #[test]
+    fn merged_fragments_keep_a_space_at_the_join() {
+        let mut paragraphs = vec![
+            fragment(
+                "row-a",
+                "Orchard",
+                BoundingBox {
+                    x: 0.,
+                    y: 700.,
+                    x2: 30.,
+                    y2: 712.,
+                },
+            ),
+            fragment(
+                "row-b",
+                ".......... 12",
+                BoundingBox {
+                    x: 32.,
+                    y: 700.,
+                    x2: 100.,
+                    y2: 712.,
+                },
+            ),
+            fragment(
+                "row-c",
+                "Other.......... 34",
+                BoundingBox {
+                    x: 0.,
+                    y: 100.,
+                    x2: 100.,
+                    y2: 112.,
+                },
+            ),
+        ];
+        merge_toc_fragments(&mut paragraphs).unwrap();
+        for paragraph in &mut paragraphs {
+            paragraph.update(true).unwrap();
+        }
+        assert_eq!(paragraphs.len(), 2);
+        assert_eq!(
+            paragraphs[0].unicode.as_deref(),
+            Some("Orchard .......... 12")
+        );
     }
 }

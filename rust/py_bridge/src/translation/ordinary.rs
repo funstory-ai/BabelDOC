@@ -285,6 +285,22 @@ fn require_font_style(
         .ok_or_else(|| FontStyleLookupError::MissingKey(font_id.to_owned()))
 }
 
+fn require_rich_font_styles(
+    page: &StylesAndFormulasIrPage,
+    font_styles: &HashMap<String, SourceFontStyle>,
+    composition_style: StyleId,
+    paragraph_style: Option<StyleId>,
+) -> Result<(), FontStyleLookupError> {
+    for style_id in [Some(composition_style), paragraph_style]
+        .into_iter()
+        .flatten()
+    {
+        let font_key = page.styles().get(style_id).font_key.as_deref();
+        require_font_style(font_styles, font_key)?;
+    }
+    Ok(())
+}
+
 impl FontStyleLookupError {
     pub(crate) fn key_error_message(&self) -> String {
         match self {
@@ -339,6 +355,18 @@ pub(crate) fn build_input(
     if originals.is_empty()
         && let Some((span, text)) = babeldoc_pipeline_stages::stages::toc::title(paragraph, page)
     {
+        if allow_rich {
+            let paragraph_style = *paragraph.style();
+            for composition in content {
+                if let StylesAndFormulasParagraphContent::StyledSourceText { value } = composition
+                    && let Err(error) =
+                        require_rich_font_styles(page, font_styles, *value.style(), paragraph_style)
+                {
+                    deferred_missing_font_style.get_or_insert(error);
+                    return Ok(None);
+                }
+            }
+        }
         return Ok(Some(stage::TranslateInput {
             toc_title: Some(span),
             text,
@@ -395,17 +423,16 @@ pub(crate) fn build_input(
                 let source_text = raw_character_text(value.characters());
                 let composition_style = *value.style();
                 let paragraph_style = *paragraph.style();
-                if allow_rich {
-                    for style_id in [Some(composition_style), paragraph_style]
-                        .into_iter()
-                        .flatten()
-                    {
-                        let font_key = page.styles().get(style_id).font_key.as_deref();
-                        if let Err(error) = require_font_style(font_styles, font_key) {
-                            deferred_missing_font_style.get_or_insert(error);
-                            return Ok(None);
-                        }
-                    }
+                if allow_rich
+                    && let Err(error) = require_rich_font_styles(
+                        page,
+                        font_styles,
+                        composition_style,
+                        paragraph_style,
+                    )
+                {
+                    deferred_missing_font_style.get_or_insert(error);
+                    return Ok(None);
                 }
                 let equivalent = style_matches(
                     Some(composition_style),

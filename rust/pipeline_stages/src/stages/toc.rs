@@ -60,6 +60,10 @@ fn title_run(span: &Range<usize>, first_len: usize) -> (usize, Range<usize>) {
     }
 }
 
+fn title_run_allowed(line: &str, run: usize, local: &Range<usize>, run_len: usize) -> bool {
+    run != 1 || (line.starts_with(|c: char| c.is_ascii_digit()) && local.end <= run_len)
+}
+
 fn layout_label_allowed(label: &str) -> bool {
     matches!(
         label,
@@ -154,10 +158,9 @@ pub fn title(
     let Source::StyledSourceText { value } = paragraph.content().get(run)? else {
         return None;
     };
-    // Keep a split inside the title run, distinguishing this from replay
-    // of whole runs by ordinary rich-text placeholders.
-    if run == 1 && (!line.starts_with(|c: char| c.is_ascii_digit())
-        || local.end >= value.characters().len()) {
+    // Reject replay of a non-numeric first run or a title crossing the
+    // numeric-prefix boundary; a title may fill run 1 exactly.
+    if !title_run_allowed(&line, run, &local, value.characters().len()) {
         return None;
     }
     let parts = value.characters().get(local)?
@@ -211,11 +214,9 @@ pub fn restore(
             if span.start > 0 {
                 result.push(fragment(0..span.start)?);
             }
-            if run == 1 {
-                for part in &mut translated {
-                    if let Output::TranslatedText { value: title } = part {
-                        title.set_style(Some(*value.style()));
-                    }
+            for part in &mut translated {
+                if let Output::TranslatedText { value: title } = part {
+                    title.set_style(Some(*value.style()));
                 }
             }
             result.append(&mut translated);
@@ -233,6 +234,70 @@ pub fn restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use babeldoc_ir::{
+        BoundingBox, RenderOrder, RenderScope, SourceRenderMode, SourceVisibilitySignals, StyleId,
+        StylesAndFormulasCharacter, StylesAndFormulasCharacterPayload,
+        StylesAndFormulasStyledSourceText, TranslationStyledUnicodeText, UnicodeDecodeStatus,
+    };
+
+    fn glyph(text: &str, style: StyleId, x: f64) -> StylesAndFormulasCharacter {
+        let bounding_box = BoundingBox {
+            x,
+            y: 0.,
+            x2: x + 8.,
+            y2: 10.,
+        };
+        StylesAndFormulasCharacter::new(
+            style,
+            bounding_box,
+            RenderOrder::Original { order: 0, sub: 0 },
+            bounding_box.x2 - bounding_box.x,
+            false,
+            Some(1.),
+            false,
+            None,
+            StylesAndFormulasCharacterPayload::SourceGlyph {
+                cid: 0,
+                decode: UnicodeDecodeStatus::Decoded {
+                    text: text.to_owned(),
+                },
+                visual_bbox: bounding_box,
+                scope: RenderScope::PageMainStream,
+                render_mode: SourceRenderMode::Fill,
+                visibility: SourceVisibilitySignals::default(),
+            },
+        )
+    }
+
+    fn styled(texts: &[&str], style: StyleId, x: f64) -> Source {
+        let chars = texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| glyph(text, style, x + index as f64 * 8.))
+            .collect();
+        let bounding_box = BoundingBox {
+            x,
+            y: 0.,
+            x2: x + texts.len() as f64 * 8.,
+            y2: 10.,
+        };
+        Source::StyledSourceText {
+            value: StylesAndFormulasStyledSourceText::new(bounding_box, style, chars),
+        }
+    }
+
+    fn translated(text: &str) -> Vec<Output> {
+        vec![Output::TranslatedText {
+            value: TranslationStyledUnicodeText::new(Some(StyleId(99)), text.to_owned()),
+        }]
+    }
+
+    fn translated_style(output: &[Output]) -> Option<StyleId> {
+        output.iter().find_map(|part| match part {
+            Output::TranslatedText { value } => *value.style(),
+            _ => None,
+        })
+    }
 
     #[test]
     fn section_run_must_end_at_the_title_boundary() {
@@ -242,6 +307,43 @@ mod tests {
         let (run, local) = title_run(&span, 6);
         assert_eq!(run, 0);
         assert!("2.1 Po".as_bytes().get(local).is_none());
+    }
+
+    #[test]
+    fn complete_title_run_stays_within_the_numeric_prefix_boundary() {
+        assert!(title_run_allowed("2.1 Port ............ 36", 1, &(0..4), 4));
+        assert!(!title_run_allowed(
+            "2.1 Port ............ 36",
+            1,
+            &(0..5),
+            4
+        ));
+        assert!(!title_run_allowed(
+            "A Port .............. 36",
+            1,
+            &(0..4),
+            4
+        ));
+        assert!(title_run_allowed("A Port .............. 36", 0, &(0..4), 5));
+    }
+
+    #[test]
+    fn restored_title_uses_its_source_run_style() {
+        let first = vec![styled(&["T", "i", "t", "l", "e"], StyleId(7), 0.)];
+        let output = restore(&first, &(0..5), translated("标题")).unwrap();
+        assert_eq!(translated_style(&output), Some(StyleId(7)));
+
+        let second = vec![
+            styled(&["2", ".", "1", " "], StyleId(3), 0.),
+            styled(&["P", "o", "r", "t"], StyleId(7), 40.),
+            styled(
+                &[".", ".", ".", ".", ".", ".", ".", ".", ".", "."],
+                StyleId(8),
+                80.,
+            ),
+        ];
+        let output = restore(&second, &(4..8), translated("标题")).unwrap();
+        assert_eq!(translated_style(&output), Some(StyleId(7)));
     }
 
     #[test]
