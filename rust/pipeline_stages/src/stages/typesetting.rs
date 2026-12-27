@@ -1024,6 +1024,28 @@ struct RichTextLine {
     left_limit: f64,
 }
 
+fn next_rich_scale(scale: f64) -> Option<f64> {
+    let step = if scale > 0.6 { 0.05 } else { 0.1 };
+    let next = ((scale - step) * 100.).round() / 100.;
+    (next >= 0.1 - 1e-9).then_some(next)
+}
+
+fn find_rich_scale<T>(
+    initial: f64,
+    mut attempt: impl FnMut(f64) -> Result<Option<T>, StageError>,
+) -> Result<Option<(f64, T)>, StageError> {
+    let mut scale = initial;
+    loop {
+        if let Some(value) = attempt(scale)? {
+            return Ok(Some((scale, value)));
+        }
+        let Some(next) = next_rich_scale(scale) else {
+            return Ok(None);
+        };
+        scale = next;
+    }
+}
+
 fn preserved_rich_lines(
     paragraph: &AddDebugInformationParagraph,
     part_ranges: &[Range<usize>],
@@ -1427,15 +1449,16 @@ impl Typesetting {
         lines: &[RichTextLine],
         page: &mut TypesettingIrPage,
         scale: f64,
-    ) -> Result<(Vec<TypesettingCharacter>, bool), StageError> {
+    ) -> Result<(f64, Vec<TypesettingCharacter>, bool), StageError> {
         let mut rendered_all = Vec::new();
+        let mut selected_scale = scale;
         for line in lines {
             let line_units = &mut units[line.range.clone()];
             if line.preserve_source {
                 for unit in line_units {
                     let (characters, curves, forms) = unit.passthrough();
                     if !curves.is_empty() || !forms.is_empty() {
-                        return Ok((Vec::new(), false));
+                        return Ok((scale, Vec::new(), false));
                     }
                     for character in characters {
                         rendered_all.push(materialize_local_char(&character, page.styles_mut()));
@@ -1444,32 +1467,38 @@ impl Typesetting {
                 continue;
             }
 
-            let mut b = line.bounding_box;
+            let mut width = 0.;
             if line.align_right {
-                let mut width = 0.0;
                 for unit in line_units.iter_mut() {
                     width += unit.width()?;
                 }
-                b.x = b.x2 - width * scale;
-                if b.x < line.left_limit - 0.01 {
-                    return Ok((Vec::new(), false));
+            }
+            let Some((chosen, placed)) = find_rich_scale(scale, |candidate| {
+                let mut b = line.bounding_box;
+                if line.align_right {
+                    b.x = b.x2 - width * candidate;
+                    if b.x < line.left_limit - 0.01 {
+                        return Ok(None);
+                    }
                 }
-            }
-            b.x2 += 0.05;
-            let (placed, fit) = self.layout(line_units, &b, scale, 1.3, false, false)?;
-            if !fit {
-                return Ok((Vec::new(), false));
-            }
+                b.x2 += 0.05;
+                let (placed, fit) = self.layout(line_units, &b, candidate, 1.3, false, false)?;
+                Ok(fit.then_some(placed))
+            })?
+            else {
+                return Ok((scale, Vec::new(), false));
+            };
             for mut unit in placed {
                 let (characters, curves, forms) = unit.render(page.styles_mut())?;
                 if !curves.is_empty() || !forms.is_empty() {
-                    return Ok((Vec::new(), false));
+                    return Ok((scale, Vec::new(), false));
                 }
                 rendered_all.extend(characters);
             }
+            selected_scale = chosen;
         }
         let fitted = !rendered_all.is_empty();
-        Ok((rendered_all, fitted))
+        Ok((selected_scale, rendered_all, fitted))
     }
 
     fn conflict(&self, b: &BoundingBox, page: &TypesettingIrPage, exclude_para_idx: usize, bottom: bool) -> f64 {
@@ -1696,16 +1725,12 @@ impl Typesetting {
         let (scale, rendered_chars, fitted) = if let Some(entry) = &prepared.entry {
             entry.render(&mut prepared.units, page.styles_mut())?
         } else if let Some(lines) = prepared.rich_lines.clone() {
-            let (rendered, fitted) = self.render_rich_lines(
-                &mut prepared.units,
-                &lines,
-                page,
-                initial,
-            )?;
+            let (scale, rendered, fitted) =
+                self.render_rich_lines(&mut prepared.units, &lines, page, initial)?;
             if fitted {
-                page.paragraphs_mut()[index].set_optimal_scale(Some(initial));
+                page.paragraphs_mut()[index].set_optimal_scale(Some(scale));
             }
-            (initial, rendered, fitted)
+            (scale, rendered, fitted)
         } else {
             self.optimal_on_box(
                 page,
@@ -1961,7 +1986,11 @@ impl Typesetting {
         }
 
         if !has_weighted_scale {
-            if prepared_pages.iter().flatten().any(|p| p.entry.is_some()) {
+            if prepared_pages
+                .iter()
+                .flatten()
+                .any(|p| p.entry.is_some() || p.rich_lines.is_some())
+            {
                 return Ok(font_tables);
             }
             error!(
@@ -2508,6 +2537,29 @@ mod tests {
 
         let same_baseline = header_paragraph(775.02210);
         assert!(preserved_rich_lines(&same_baseline, &[0..6, 6..8]).is_none());
+    }
+
+    #[test]
+    fn rich_line_scaling_retries_down_to_the_fit_floor() {
+        let mut scales = vec![1.];
+        while let Some(next) = next_rich_scale(*scales.last().unwrap()) {
+            scales.push(next);
+        }
+        assert_eq!(scales.len(), 14);
+        assert!(scales.contains(&0.6));
+        assert!((scales.last().copied().unwrap() - 0.1).abs() < 1e-9);
+        assert_eq!(next_rich_scale(0.1), None);
+
+        let mut attempts = Vec::new();
+        let (scale, fitted) = find_rich_scale(1., |candidate| {
+            attempts.push(candidate);
+            Ok((50. * candidate <= 43.4).then_some("fitted"))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(fitted, "fitted");
+        assert!((scale - 0.85).abs() < 1e-9);
+        assert_eq!(attempts, vec![1., 0.95, 0.9, 0.85]);
     }
 }
 
