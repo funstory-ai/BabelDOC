@@ -541,15 +541,19 @@ fn add_spaces_between_lines(lines: &mut [ParagraphFinderLine]) {
         let d = b.x - a.x2;
         if d > 1. {
             let x = a.x2;
-            lines[idx].characters_mut().push(dummy(
+            let x2 = x + d;
+            let line = &mut lines[idx];
+            line.characters_mut().push(dummy(
                 &last,
                 BoundingBox {
                     x,
                     y: a.y,
-                    x2: x + d,
+                    x2,
                     y2: a.y2,
                 },
             ));
+            let line_box = line.bounding_box_mut();
+            line_box.x2 = line_box.x2.max(x2);
         }
     }
 }
@@ -1259,5 +1263,6 @@ mod toc_fragment_tests {
             paragraphs[0].unicode.as_deref(),
             Some("Orchard .......... 12")
         );
+        assert_eq!(paragraphs[0].lines[0].bounding_box().x2, 32.);
     }
 }
