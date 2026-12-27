@@ -75,9 +75,44 @@ pub enum InputPlaceholder {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranslateInput {
+    /// Source glyph range when translating only an entry title.
+    pub toc_title: Option<std::ops::Range<usize>>,
     pub text: String,
     pub placeholders: Vec<InputPlaceholder>,
     pub original_tokens: Vec<(String, usize)>,
+}
+
+impl TranslateInput {
+    /// Extracting a TOC title changes the payload, not the eligibility of the row.
+    /// Other paragraphs still use the prepared text (including placeholders).
+    pub fn eligibility_chars(&self, row: &str) -> usize {
+        if self.toc_title.is_some() {
+            row.chars().count()
+        } else {
+            self.text.chars().count()
+        }
+    }
+}
+
+#[cfg(test)]
+mod toc_tests {
+    use super::TranslateInput;
+
+    #[test]
+    fn title_extraction_preserves_the_configured_length_gate() {
+        let row = "1 RTC ............ 7";
+        let mut input = TranslateInput {
+            toc_title: Some(2..5),
+            text: "RTC".into(),
+            placeholders: vec![],
+            original_tokens: vec![],
+        };
+        assert_eq!(input.eligibility_chars(row), row.len());
+        assert!(input.eligibility_chars(row) >= 5);
+        assert!(input.eligibility_chars(row) < row.len() + 1);
+        input.toc_title = None;
+        assert_eq!(input.eligibility_chars(row), 3);
+    }
 }
 
 /// Implement Python's anchored, case-insensitive collision test for a proposed
@@ -157,6 +192,7 @@ pub fn prepare_translated_text(
     original_tokens: Vec<(String, usize)>,
 ) -> TranslateInput {
     TranslateInput {
+        toc_title: None,
         text: parts.concat(),
         placeholders,
         original_tokens,

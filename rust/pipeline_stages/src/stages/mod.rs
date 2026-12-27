@@ -10,5 +10,6 @@ pub mod paragraph_finder_inputs;
 pub mod scan_detection;
 pub mod styles_and_formulas;
 pub mod styles_and_formulas_config;
+pub mod toc;
 mod tree_metrics;
 pub mod typesetting;

@@ -1,4 +1,5 @@
 //! Serial typesetting over `babeldoc-ir`. Geometry trials use private numeric caches.
+mod toc_layout;
 use crate::shared::layout_helper::decode_status_text;
 use crate::translation::ordinary::{skip_translation_to_add_debug_information, tr_content_to_adi_content};
 use crate::translation::python_semantics::python_strip;
@@ -1005,6 +1006,7 @@ pub struct Typesetting {
 }
 
 struct PreparedParagraphUnits {
+    entry: Option<toc_layout::Entry>,
     units: Vec<TypesettingUnit>,
     fallback_source_content: Vec<AddDebugInformationParagraphContent>,
     missing_style_skipped: bool,
@@ -1200,6 +1202,7 @@ impl Typesetting {
             ParagraphTranslationOutcome::Passthrough { .. } => Vec::new(),
         };
         Ok(PreparedParagraphUnits {
+            entry: toc_layout::Entry::from_paragraph(p, &out),
             units: out,
             fallback_source_content,
             missing_style_skipped,
@@ -1565,19 +1568,23 @@ impl Typesetting {
 
         let mut expanded_box = false;
         let mut ever_failed_render = false;
-        let (scale, rendered_chars, fitted) = self.optimal_on_box(
-            page,
-            index,
-            initial_box,
-            first_line_indent,
-            prepared.is_non_retryable,
-            &mut prepared.units,
-            initial,
-            true,
-            true,
-            &mut expanded_box,
-            &mut ever_failed_render,
-        )?;
+        let (scale, rendered_chars, fitted) = if let Some(entry) = &prepared.entry {
+            entry.render(&mut prepared.units, page.styles_mut())?
+        } else {
+            self.optimal_on_box(
+                page,
+                index,
+                initial_box,
+                first_line_indent,
+                prepared.is_non_retryable,
+                &mut prepared.units,
+                initial,
+                true,
+                true,
+                &mut expanded_box,
+                &mut ever_failed_render,
+            )?
+        };
 
         if fitted {
             let mut comps = rendered_chars
@@ -1695,6 +1702,11 @@ impl Typesetting {
             let fonts = self.font_map(page, font_pool);
             for index in 0..page.paragraphs().len() {
                 let prepared = &mut prepared_pages[page_idx][index];
+                // Fixed-position leaders should not vote on the body font scale.
+                if prepared.entry.is_some() {
+                    page.paragraphs_mut()[index].set_optimal_scale(Some(1.));
+                    continue;
+                }
                 let is_passthrough = matches!(
                     page.paragraphs()[index].translation_outcome(),
                     ParagraphTranslationOutcome::Passthrough { .. }
@@ -1813,6 +1825,9 @@ impl Typesetting {
         }
 
         if !has_weighted_scale {
+            if prepared_pages.iter().flatten().any(|p| p.entry.is_some()) {
+                return Ok(font_tables);
+            }
             error!(
                 target: LOG_TARGET,
                 "document_scales is empty, there seems no paragraph in this PDF"

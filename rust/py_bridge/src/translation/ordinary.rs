@@ -336,10 +336,21 @@ pub(crate) fn build_input(
     }
     let originals =
         stage::original_placeholder_tokens(regex, patterns, &unicode).map_err(access)?;
+    if originals.is_empty()
+        && let Some((span, text)) = babeldoc_pipeline_stages::stages::toc::title(paragraph, page)
+    {
+        return Ok(Some(stage::TranslateInput {
+            toc_title: Some(span),
+            text,
+            placeholders: vec![],
+            original_tokens: originals,
+        }));
+    }
     if composition_len == 1 {
         match &content[0] {
             StylesAndFormulasParagraphContent::StyledSourceText { .. } => {
                 return Ok(Some(stage::TranslateInput {
+                    toc_title: None,
                     text: unicode,
                     placeholders: vec![],
                     original_tokens: originals,
@@ -678,6 +689,12 @@ pub(crate) fn parse_and_build_llm_output(
     let (parsed, full_match) =
         stage::parse_output(&mut regex, input, &text, hallucination_ids, &mut removed)?;
     let content = build_translated_paragraph_content(source_content, paragraph_style, parsed)?;
+    let content = if let Some(span) = &input.toc_title {
+        babeldoc_pipeline_stages::stages::toc::restore(source_content, span, content)
+            .map_err(access)?
+    } else {
+        content
+    };
     Ok(BuiltParagraphOutput {
         content,
         normalized_text: text,
@@ -1472,7 +1489,7 @@ pub fn process(
                     .input
                     .as_ref()
                     .expect("eligible job has a translate input");
-                if input.text.chars().count() < min_length {
+                if input.eligibility_chars(&job.text) < min_length {
                     slot.pdf_unicode = Some(job.text.clone());
                     slot.input = Some(input.text.clone());
                     slot.original_placeholders = input.original_tokens.clone();
@@ -1771,7 +1788,7 @@ pub fn process(
                     } else if let Some(input) = job.and_then(|j| j.input.as_ref()) {
                         SkipTranslationReason::NotEligible {
                             reason: IneligibleReason::BelowMinLength {
-                                chars: input.text.chars().count(),
+                                chars: input.eligibility_chars(src_para.unicode().as_deref().unwrap_or_default()),
                                 min_length,
                             },
                         }

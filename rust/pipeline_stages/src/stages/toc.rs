@@ -1,0 +1,278 @@
+//! Protect the non-linguistic parts of an already segmented, single-line entry.
+//! Never split paragraphs or infer entries from whitespace alone.
+use super::tree_metrics::union_boxes;
+use crate::shared::layout_helper::CharacterLike;
+use babeldoc_ir::{
+    ParagraphOcrState, ParagraphOrigin, StylesAndFormulasIrPage, StylesAndFormulasParagraph,
+    StylesAndFormulasParagraphContent as Source, TranslationParagraphContent as Output,
+    TranslationStyledSourceText,
+};
+use regex::Regex;
+use std::ops::Range;
+use std::sync::LazyLock;
+
+static SECTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:[0-9]{1,3}(?:\.[0-9]{1,3})*\.?|[A-Z])\s+").unwrap());
+static ROMAN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$").unwrap());
+
+pub(super) fn page_label(s: &str) -> bool {
+    !s.is_empty() && ((s.len() <= 5 && s.bytes().all(|b| b.is_ascii_digit())) || ROMAN.is_match(s))
+}
+
+fn title_span(line: &str, separate_number: bool) -> Option<Range<usize>> {
+    let body = line.trim_end_matches(|c: char| c.is_ascii_alphanumeric());
+    let label = &line[body.len()..];
+    if !(page_label(label) || label.is_empty() && separate_number) {
+        return None;
+    }
+    let prefix = body.trim_end_matches(|c: char| matches!(c, '.' | '·') || c.is_whitespace());
+    let leader = &body[prefix.len()..];
+    if leader.chars().filter(|c| matches!(c, '.' | '·')).count() < 10
+        || (leader.contains('.') && leader.contains('·'))
+    {
+        return None;
+    }
+    let start = SECTION.find(prefix).map_or(0, |m| m.end());
+    let title = &prefix[start..];
+    if !title.chars().any(char::is_alphabetic)
+        || title.contains(['=', '[', ']', '\n', '\r'])
+        || title.contains("...")
+    {
+        return None;
+    }
+    Some(prefix[..start].chars().count()..prefix.chars().count())
+}
+
+// A ligature can decode to several Unicode scalars. Neither edge of the
+// title may cut through a glyph shared with a protected fragment.
+fn glyph_range(edges: &[usize], span: Range<usize>) -> Option<Range<usize>> {
+    Some(edges.binary_search(&span.start).ok()?..edges.binary_search(&span.end).ok()?)
+}
+
+// The only additional run allowed before the title is a complete numeric
+// section prefix. Never splice two styles inside the translated title.
+fn title_run(span: &Range<usize>, first_len: usize) -> (usize, Range<usize>) {
+    if span.start == first_len && first_len != 0 {
+        (1, 0..span.len())
+    } else {
+        (0, span.clone())
+    }
+}
+
+/// Indices refer to source glyphs, not UTF-8 offsets or normalized paragraph text.
+pub fn title(
+    paragraph: &StylesAndFormulasParagraph,
+    page: &StylesAndFormulasIrPage,
+) -> Option<(Range<usize>, String)> {
+    let ParagraphOrigin::DocumentText {
+        raw_layout_label, ..
+    } = paragraph.origin()
+    else {
+        return None;
+    };
+    if !matches!(
+        raw_layout_label.as_str(),
+        "plain text" | "text" | "paragraph_hybrid" | "fallback_line"
+    ) || *paragraph.ocr_state() != ParagraphOcrState::VisibleVector
+        || *paragraph.vertical()
+        || paragraph
+            .unicode()
+            .as_deref()?
+            .matches(['.', '·'])
+            .nth(9)
+            .is_none()
+    {
+        return None;
+    }
+    let mut line = String::new();
+    let mut edges = vec![0];
+    let mut baseline = None;
+    let mut first_run_len = 0;
+    for (i, part) in paragraph.content().iter().enumerate() {
+        let Source::StyledSourceText { value } = part else {
+            return None;
+        };
+        if i == 0 {
+            first_run_len = value.characters().len();
+        }
+        for ch in value.characters() {
+            let text = ch.char_unicode_cow()?;
+            if text.is_empty() {
+                return None;
+            }
+            edges.push(edges.last()? + text.chars().count());
+            let y = ch.bounding_box().y;
+            if !ch.is_synthetic_space() && (y - *baseline.get_or_insert(y)).abs() > 1.0 {
+                return None;
+            }
+            line.push_str(&text);
+        }
+    }
+    let bounds = paragraph.bounding_box().as_ref()?;
+    let detached = line.ends_with(['.', '·'])
+        && page.paragraphs().iter().any(|p| {
+            p.scope() == paragraph.scope()
+                && p.bounding_box().is_some_and(|b| {
+                    b.x >= bounds.x2 && b.x - bounds.x2 < 36. && (b.y - bounds.y).abs() < 4.
+                })
+                && p.unicode().as_deref().is_some_and(page_label)
+        });
+    let mut span = glyph_range(&edges, title_span(&line, detached)?)?;
+    if !page.paragraphs().iter().any(|p| {
+            p.scope() == paragraph.scope()
+                && p.bounding_box()
+                    .is_some_and(|b| (b.x2 - bounds.x2).abs() < 3. && (b.y - bounds.y).abs() > 5.)
+                && p.unicode()
+                    .as_deref()
+                    .is_some_and(|s| s.matches(['.', '·']).count() >= 10)
+        })
+    {
+        return None;
+    }
+    let Source::StyledSourceText { value } = paragraph.content().first()? else {
+        return None;
+    };
+    // An initial "A" can be an article. Only strip an appendix letter
+    // separated by a geometric gap, not a regular word space.
+    if span.start > 0
+        && line.starts_with(|c: char| c.is_ascii_uppercase())
+        && (span.start < 2 || !value.characters().get(1)?.is_synthetic_space())
+    {
+        span.start = 0;
+    }
+    let (run, local) = title_run(&span, first_run_len);
+    let Source::StyledSourceText { value } = paragraph.content().get(run)? else {
+        return None;
+    };
+    // Keep a split inside the title run, distinguishing this from replay
+    // of whole runs by ordinary rich-text placeholders.
+    if run == 1 && (!line.starts_with(|c: char| c.is_ascii_digit())
+        || local.end >= value.characters().len()) {
+        return None;
+    }
+    let parts = value.characters().get(local)?
+        .iter()
+        .map(crate::shared::layout_helper::UnicodePart::Character)
+        .collect::<Vec<_>>();
+    let text = crate::shared::layout_helper::get_char_unicode_string(&parts).ok()?;
+    Some((span, text))
+}
+
+/// Reuse source glyphs including style, scope and original geometry. The complete
+/// unmodified paragraph is still available in source_content for fit failures.
+pub fn restore(
+    source: &[Source],
+    span: &Range<usize>,
+    translated: Vec<Output>,
+) -> Result<Vec<Output>, crate::StageError> {
+    let mut result = Vec::new();
+    let mut translated = translated;
+    let Some(Source::StyledSourceText { value: head }) = source.first() else {
+        return Err(crate::StageError::failed("missing TOC source text"));
+    };
+    let (run, span) = title_run(span, head.characters().len());
+    for (i, part) in source.iter().enumerate() {
+        let Source::StyledSourceText { value } = part else {
+            return Err(crate::StageError::failed(
+                "unexpected formula in protected entry",
+            ));
+        };
+        let chars = value.characters();
+        let fragment = |range: Range<usize>| {
+            let slice = &chars[range];
+            let boxes = slice
+                .iter()
+                .filter_map(CharacterLike::char_visual_bbox)
+                .collect::<Vec<_>>();
+            let bounds = union_boxes(&boxes)?;
+            let glyphs = slice
+                .iter()
+                .cloned()
+                .map(|ch| {
+                    let payload = ch.payload().clone().into_translation();
+                    ch.into_translation(payload)
+                })
+                .collect();
+            Ok::<_, crate::StageError>(Output::StyledSourceText {
+                value: TranslationStyledSourceText::new(bounds, *value.style(), glyphs),
+            })
+        };
+        let start = if i == run {
+            if span.start > 0 {
+                result.push(fragment(0..span.start)?);
+            }
+            if run == 1 {
+                for part in &mut translated {
+                    if let Output::TranslatedText { value: title } = part {
+                        title.set_style(Some(*value.style()));
+                    }
+                }
+            }
+            result.append(&mut translated);
+            span.end
+        } else {
+            0
+        };
+        if start < chars.len() {
+            result.push(fragment(start..chars.len())?);
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn section_run_must_end_at_the_title_boundary() {
+        let span = title_span("2.1 Port ............ 36", false).unwrap();
+        assert_eq!(title_run(&span, 4), (1, 0..4));
+        assert_eq!(title_run(&span, 20), (0, 4..8));
+        let (run, local) = title_run(&span, 6);
+        assert_eq!(run, 0);
+        assert!("2.1 Po".as_bytes().get(local).is_none());
+    }
+
+    #[test]
+    fn keep_ligatures_whole() {
+        // "1 ﬁt." decoded as "1 fit."
+        let edges = [0, 1, 2, 4, 5, 6];
+        assert_eq!(glyph_range(&edges, 2..5), Some(2..4));
+        assert_eq!(glyph_range(&edges, 3..5), None);
+        assert_eq!(glyph_range(&edges, 2..3), None);
+    }
+
+    #[test]
+    fn protect_title_only() {
+        for (line, title) in [
+            ("2.1.3 Orchard . . . . . . . . . . 45", "Orchard"),
+            ("A Introduction ············ iv", "Introduction"),
+            ("4 标题\u{2009}.................... 8", "标题"),
+        ] {
+            let r = title_span(line, false).unwrap();
+            assert_eq!(
+                line.chars().skip(r.start).take(r.len()).collect::<String>(),
+                title
+            );
+        }
+        assert!(title_span("Harbors....................", true).is_some());
+    }
+
+    #[test]
+    fn reject_ambiguous_text() {
+        for line in [
+            "Body ... 42",
+            "Body .....······ 42",
+            "Title 123",
+            "Title ....................",
+            "Result = 1.2 .................... 3",
+            "See [3] .................... 9",
+            "Prefix .................... IIII",
+            "Text .................... end",
+        ] {
+            assert_eq!(title_span(line, false), None);
+        }
+    }
+}
