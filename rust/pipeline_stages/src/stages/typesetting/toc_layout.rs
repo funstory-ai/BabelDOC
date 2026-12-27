@@ -24,6 +24,11 @@ fn fit(width: f64, available: f64) -> Option<f64> {
     (scale >= 0.7).then_some(scale)
 }
 
+fn leader_count(remaining: f64, pitch: f64) -> Option<f64> {
+    let count = ((remaining + 1e-6) / pitch).floor();
+    (0. ..1024.).contains(&count).then_some(count)
+}
+
 impl Entry {
     pub(super) fn from_paragraph(
         p: &AddDebugInformationParagraph,
@@ -149,10 +154,9 @@ impl Entry {
             x += placed.width()?;
             result.extend(placed.render(styles)?.0);
         }
-        let count = ((self.limit - x - gap) / self.pitch).floor();
-        if !(-1e-6..1024.).contains(&count) {
+        let Some(count) = leader_count(self.limit - x - gap, self.pitch) else {
             return Ok(no_fit);
-        }
+        };
         let Some(dot) = units[self.last_dot].character.as_ref() else {
             return Ok(no_fit);
         };
@@ -182,7 +186,7 @@ impl Entry {
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use super::{fit, leader_count};
 
     #[test]
     fn fit_inside_title_slot_or_restore_source() {
@@ -192,5 +196,13 @@ mod tests {
             assert_eq!(fit(w, 80.), None);
         }
         assert_eq!(fit(60., -1.), None);
+    }
+
+    #[test]
+    fn leader_count_tolerates_pre_floor_rounding_residue() {
+        assert_eq!(leader_count(-7.105_427_357_601_002e-15, 4.), Some(0.));
+        assert_eq!(leader_count(-2e-6, 4.), None);
+        assert_eq!(leader_count(8., 4.), Some(2.));
+        assert_eq!(leader_count(4096., 4.), None);
     }
 }
