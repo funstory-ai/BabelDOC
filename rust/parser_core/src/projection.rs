@@ -283,7 +283,6 @@ impl Parser {
                 } else {
                     None
                 };
-                let was_cached = id.is_some_and(|i| self.font_cache.contains_key(&i));
                 let backend = if let Some(c) = id.and_then(|i| self.font_cache.get(&i)) {
                     Arc::clone(c)
                 } else {
@@ -322,14 +321,7 @@ impl Parser {
                     self.next_direct_font -= 1;
                     self.next_direct_font
                 };
-                let legacy_descent = *self
-                    .legacy_cache
-                    .entry((identity, font_name.clone()))
-                    .or_insert(if was_cached {
-                        0.
-                    } else {
-                        backend.legacy_descent
-                    });
+                let legacy_descent = backend.legacy_descent;
                 entries.push(FontEntry {
                     name: font_name,
                     xref,
@@ -419,11 +411,9 @@ impl Parser {
     ) -> Result<()> {
         for f in &fs.entries {
             let b = &f.backend;
-            let descent = if self.emitted_fonts.insert((f.identity, f.name.clone())) {
-                f.legacy_descent
-            } else {
-                0.
-            };
+            // Every page and form that uses a font needs its real descent: it places
+            // the visual box of glyphs too small to use their outline (".", " ").
+            let descent = f.legacy_descent;
             let xid = slot.map(|i| self.xobjects[i].xobj_id().0 as i64).unwrap_or(0);
             self.projected_descents.insert(
                 (xid, f.name.clone()),
