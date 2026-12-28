@@ -617,12 +617,10 @@ struct Parser {
     prepared_resource_graphs:
         HashMap<ObjectId, std::sync::Arc<HashMap<ObjectId, std::sync::Arc<Object>>>>,
     scope_font_cache: HashMap<Vec<String>, ScopeFonts>,
-    emitted_fonts: HashSet<(i64, String)>,
     projected_descents: HashMap<(i64, String), f64>,
     bbox_maps: Vec<projection::BboxMap>,
     bbox_map_cache: HashMap<(i64, String, u64), usize>,
     page_bbox_maps: HashMap<Option<i64>, usize>,
-    legacy_cache: HashMap<(i64, String), f64>,
     font_names: Vec<Vec<String>>,
     available_fonts: Vec<(String, ir::FontId)>,
     render: i64,
@@ -764,12 +762,10 @@ fn parse_loaded_with_diagnostics(
         prepared_form_resources: std::sync::Arc::new(HashMap::new()),
         prepared_resource_graphs: HashMap::new(),
         scope_font_cache: HashMap::new(),
-        emitted_fonts: HashSet::new(),
         projected_descents: HashMap::new(),
         bbox_maps: Vec::new(),
         bbox_map_cache: HashMap::new(),
         page_bbox_maps: HashMap::new(),
-        legacy_cache: HashMap::new(),
         font_names: vec![],
         available_fonts: vec![],
         render: 0,
@@ -938,8 +934,6 @@ impl Parser {
             self.forms.clear();
             self.xobjects.clear();
             self.scope_path.clear();
-            self.legacy_cache.clear();
-            self.emitted_fonts.clear();
             self.projected_descents.clear();
             self.page_bbox_maps.clear();
             self.font_names = vec![vec![]];
