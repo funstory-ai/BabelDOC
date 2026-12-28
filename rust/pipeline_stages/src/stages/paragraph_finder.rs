@@ -1255,6 +1255,34 @@ mod toc_fragment_tests {
     }
 
     #[test]
+    fn roman_page_labels_recover_dense_rows() {
+        use super::recovery;
+        let mut cs = Vec::new();
+        for y in [32., 20., 8.] {
+            for (i, ch) in "Preface ............ iii".chars().enumerate() {
+                let x = i as f64 * 3.;
+                let b = BoundingBox {
+                    x,
+                    y,
+                    x2: x + 3.,
+                    y2: y + 10.,
+                };
+                cs.push(fragment("row", &ch.to_string(), b).lines[0].characters()[0].clone());
+            }
+        }
+        let mut bounds: Vec<_> = cs
+            .iter()
+            .map(|ch| {
+                let b = ch.bounding_box();
+                (b.y, b.y + 12.05)
+            })
+            .collect();
+        let mut splits = vec![];
+        recovery::adjust(&cs, &mut bounds, &mut splits);
+        assert_eq!(splits, [26., 14.]);
+    }
+
+    #[test]
     fn only_the_ambiguous_group_is_marked_for_passthrough() {
         let b = BoundingBox {
             x: 0.,
@@ -1270,11 +1298,21 @@ mod toc_fragment_tests {
                 b,
             ),
             fragment("k", "Figure 4. D ............ 36", b),
+            fragment(
+                "r",
+                "Preface ............ iii Contents ............ iv",
+                b,
+            ),
         ];
         super::recovery::protect_ambiguous(&mut paras);
         assert_eq!(
             paras.map(|p| p.raw_layout_label),
-            ["plain text", "toc_unresolved", "plain text"]
+            [
+                "plain text",
+                "toc_unresolved",
+                "plain text",
+                "toc_unresolved"
+            ]
         );
     }
 

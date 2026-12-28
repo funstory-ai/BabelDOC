@@ -9,14 +9,27 @@ pub(super) fn has_leader(text: &str) -> bool {
     LEADER.is_match(text)
 }
 
-pub(super) fn entry(text: &str) -> bool {
+fn entry_fields(text: &str, reject_ellipsis: bool) -> bool {
     let Some(m) = LEADER.find(text) else {
         return false;
     };
+    let prefix = &text[..m.start()];
     let tail = text[m.end()..].trim();
     (tail.is_empty() || super::super::toc::page_label(tail))
-        && text[..m.start()].chars().any(char::is_alphabetic)
-        && !text[..m.start()].contains(['=', '[', ']'])
+        && prefix.chars().any(char::is_alphabetic)
+        && !prefix.contains(['=', '[', ']'])
+        && !(reject_ellipsis && prefix.contains("..."))
+}
+
+pub(super) fn entry(text: &str) -> bool {
+    entry_fields(text, true)
+}
+
+fn page_label_after_last_leader(text: &str) -> bool {
+    LEADER
+        .find_iter(text)
+        .last()
+        .is_some_and(|m| super::super::toc::page_label(text[m.end()..].trim()))
 }
 
 // Intersect glyph extents without binning. Return the middle of each open gap.
@@ -49,7 +62,7 @@ fn matches_rows(cs: &[ParagraphFinderCharacter], bounds: &[(f64, f64)], splits: 
     let mut right = None::<f64>;
     let mut count = 0;
     for (s, end) in rows.iter().zip(ends) {
-        if entry(s) && s.trim_end().ends_with(|c: char| c.is_ascii_digit()) {
+        if entry(s) && page_label_after_last_leader(s) {
             if right.is_some_and(|x| (x - end).abs() > 4.) {
                 return false;
             }
@@ -131,8 +144,11 @@ pub(super) fn protect_ambiguous(paras: &mut [WorkingParagraph]) {
         let has_prefix =
             text.starts_with("Figure ") || text.starts_with("Table ") || text.starts_with("Fig. ");
         if (LEADER.find_iter(&text).nth(1).is_some()
-            && (has_prefix || text.trim_end().ends_with(|c: char| c.is_ascii_digit())))
-            || (p.lines.len() > 1 && entry(&text))
+            && (has_prefix || page_label_after_last_leader(&text)))
+            // An already multi-line block can contain a short earlier leader
+            // whose spacing collapsed in the raw glyph stream. Preserve it
+            // even when the strict single-entry splitter rejects an ellipsis.
+            || (p.lines.len() > 1 && entry_fields(&text, false))
         {
             p.raw_layout_label = "toc_unresolved".into();
         }
@@ -151,8 +167,14 @@ mod tests {
     #[test]
     fn reject_ordinary_prose_and_equations() {
         assert!(entry("Figure 1. Test . . . . . . . . . . 15"));
+        assert!(entry("Preface ............ iv"));
         assert!(!entry("x = y . . . . . . . . . . 15"));
         assert!(!entry("This is ........... prose"));
         assert!(!entry("3.14 ..... 9"));
+        assert!(!entry("Ellipsis ... continues ............. 12"));
+        assert!(entry_fields(
+            "4.3.1 Title .... 21 4.4 More ............ 23",
+            false
+        ));
     }
 }

@@ -77,6 +77,18 @@ fn layout_label_allowed(label: &str) -> bool {
     )
 }
 
+fn trailing_page_label(line: &str) -> Option<&str> {
+    line.char_indices().rev().find_map(|(i, _)| {
+        let body = &line[..i];
+        let label = &line[i..];
+        (page_label(label)
+            && (body.ends_with('.')
+                || body.ends_with('·')
+                || body.chars().last().is_some_and(char::is_whitespace)))
+        .then_some(label)
+    })
+}
+
 // A caption with subscripts or extra style changes can fail the protected
 // title path. Sending its entire text to ordinary reflow would move the page
 // number. Require both a list prefix and a leader ending at a page label.
@@ -85,9 +97,12 @@ fn list_with_anchor(line: &str) -> bool {
         return false;
     }
     let line = line.trim_end();
-    let body = line.trim_end_matches(|c: char| c.is_ascii_digit());
+    let Some(label) = trailing_page_label(line) else {
+        return false;
+    };
+    let body = &line[..line.len() - label.len()];
     let title = body.trim_end_matches(|c: char| matches!(c, '.' | '·') || c.is_whitespace());
-    page_label(&line[body.len()..]) && body[title.len()..].matches(['.', '·']).count() >= 10
+    body[title.len()..].matches(['.', '·']).count() >= 10
 }
 
 pub fn preserve_list_entry(paragraph: &StylesAndFormulasParagraph) -> bool {
@@ -425,6 +440,7 @@ mod tests {
         assert!(list_with_anchor(
             "Figure 13. Using the PVD to monitor VDD . . . . . . . . . . 18"
         ));
+        assert!(list_with_anchor("Figure 7. Clock tree ........... iv"));
         assert!(!list_with_anchor("Figure 13. A normal caption."));
         assert!(!list_with_anchor("Table 2. A ........... continuation"));
         assert!(!list_with_anchor("Body ............... 18"));
