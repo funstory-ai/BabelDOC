@@ -241,6 +241,7 @@ pub enum TranslationPath {
 }
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum IneligibleReason {
+    UnresolvedToc,
     EmptyComposition,
     SingleFormulaOrUnicode,
     PureNumeric,

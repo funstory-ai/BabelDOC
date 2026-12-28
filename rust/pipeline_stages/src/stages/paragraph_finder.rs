@@ -1,5 +1,6 @@
 //! Serial paragraph construction over `babeldoc-ir`.
 use super::paragraph_finder_inputs::{DebugIdSource, ParagraphFinderInputs};
+mod recovery;
 use super::tree_metrics::*;
 use crate::shared::layout_helper::{
     self as lh, CharacterLike, HEIGHT_NOT_USFUL_CHAR_IN_CHAR, Layout, LayoutIndex, SPACE_REGEX,
@@ -417,7 +418,7 @@ impl WorkingParagraph {
             return Ok(());
         }
         let cs = std::mem::take(&mut self.direct_chars);
-        let bounds = cs
+        let mut bounds = cs
             .iter()
             .map(|c| {
                 let b = char_visual(c)?;
@@ -458,6 +459,9 @@ impl WorkingParagraph {
                 separators.push(max - start as f64 * step);
             }
             separators.sort_by(|a, b| b.total_cmp(a));
+        }
+        if !self.vertical && self.bounding_box.is_some() {
+            recovery::adjust(&cs, &mut bounds, &mut separators);
         }
         let mut lists = vec![vec![]; separators.len() + 1];
         for (ch, b) in cs.into_iter().zip(bounds) {
@@ -896,6 +900,7 @@ fn process_page(
                 .first()
                 .is_some_and(lh::is_bullet_point);
             if DOTS_PATTERN.is_match(&text)
+                || recovery::entry(&text)
                 || (inputs.config.split_short_lines
                     && b.x2 - b.x < width * inputs.config.short_line_split_factor)
                 || bullet
@@ -958,6 +963,8 @@ fn process_page(
                 && j < paras.len()
                 && paras[i].layout_id == paras[j].layout_id
                 && paras[i].scope == paras[j].scope
+                && !recovery::has_leader(&working_text(&paras[i]))
+                && !recovery::has_leader(&working_text(&paras[j]))
             {
                 let mut tail = paras.remove(j);
                 paras[i].lines.append(&mut tail.lines);
@@ -969,6 +976,7 @@ fn process_page(
     }
 
     merge_toc_fragments(&mut paras)?;
+    recovery::protect_ambiguous(&mut paras);
 
     for p in &mut paras {
         p.update(true)?;
@@ -1199,6 +1207,75 @@ mod toc_fragment_tests {
         };
         paragraph.update(false).unwrap();
         paragraph
+    }
+
+    #[test]
+    fn dense_rows_keep_every_glyph_at_native_threshold() {
+        use super::recovery;
+        let area = BoundingBox {
+            x: 0.,
+            y: 0.,
+            x2: 110.,
+            y2: 50.,
+        };
+        let mut cs = Vec::new();
+        for y in [32., 20., 8.] {
+            for (i, ch) in "Figure 1. Caption ............ 6".chars().enumerate() {
+                let x = i as f64 * 3.;
+                let b = BoundingBox {
+                    x,
+                    y,
+                    x2: x + 3.,
+                    y2: y + 10.,
+                };
+                cs.push(fragment("row", &ch.to_string(), b).lines[0].characters()[0].clone());
+            }
+        }
+        let mut bounds: Vec<_> = cs
+            .iter()
+            .map(|ch| {
+                let b = ch.bounding_box();
+                (b.y, b.y + 12.05)
+            })
+            .collect();
+        let mut splits = vec![];
+        recovery::adjust(&cs, &mut bounds, &mut splits);
+        assert_eq!(splits, [26., 14.]);
+        let n = cs.len() * 2 / 3;
+        let mut splits = vec![];
+        recovery::adjust(&cs[..n], &mut bounds[..n], &mut splits);
+        assert!(splits.is_empty());
+        let mut para = fragment("p", "", area);
+        para.lines.clear();
+        para.direct_chars = cs;
+        let before = super::working_text(&para);
+        para.split_lines().unwrap();
+        assert_eq!(para.lines.len(), 3);
+        assert_eq!(super::working_text(&para), before);
+    }
+
+    #[test]
+    fn only_the_ambiguous_group_is_marked_for_passthrough() {
+        let b = BoundingBox {
+            x: 0.,
+            y: 0.,
+            x2: 100.,
+            y2: 11.,
+        };
+        let mut paras = [
+            fragment("i", "Figure 1. A ............ 33", b),
+            fragment(
+                "j",
+                "Figure 2. B ............ 34 Figure 3. C ............ 35",
+                b,
+            ),
+            fragment("k", "Figure 4. D ............ 36", b),
+        ];
+        super::recovery::protect_ambiguous(&mut paras);
+        assert_eq!(
+            paras.map(|p| p.raw_layout_label),
+            ["plain text", "toc_unresolved", "plain text"]
+        );
     }
 
     #[test]

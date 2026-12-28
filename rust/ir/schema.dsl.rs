@@ -853,8 +853,9 @@ enum TranslationPath {
     LlmOnly,
 }
 
-/// Full 8-variant `IneligibleReason` preserved per `O2`.
+/// Includes source preservation for inseparable table-of-contents rows.
 enum IneligibleReason {
+    UnresolvedToc,
     EmptyComposition,
     SingleFormulaOrUnicode,
     PureNumeric,

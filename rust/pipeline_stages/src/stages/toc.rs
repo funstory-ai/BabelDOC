@@ -13,6 +13,8 @@ use std::sync::LazyLock;
 
 static SECTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[0-9]{1,3}(?:\.[0-9]{1,3})*\.?|[A-Z])\s+").unwrap());
+static LIST_PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:Figure|Fig\.|Table)\s+[0-9]{1,5}[.:]\s*").unwrap());
 static ROMAN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$").unwrap());
 
@@ -33,7 +35,10 @@ fn title_span(line: &str, separate_number: bool) -> Option<Range<usize>> {
     {
         return None;
     }
-    let start = SECTION.find(prefix).map_or(0, |m| m.end());
+    let start = LIST_PREFIX
+        .find(prefix)
+        .or_else(|| SECTION.find(prefix))
+        .map_or(0, |m| m.end());
     let title = &prefix[start..];
     if !title.chars().any(char::is_alphabetic)
         || title.contains(['=', '[', ']', '\n', '\r'])
@@ -50,8 +55,7 @@ fn glyph_range(edges: &[usize], span: Range<usize>) -> Option<Range<usize>> {
     Some(edges.binary_search(&span.start).ok()?..edges.binary_search(&span.end).ok()?)
 }
 
-// The only additional run allowed before the title is a complete numeric
-// section prefix. Never splice two styles inside the translated title.
+// Allow one complete prefix run. Never splice styles inside the title.
 fn title_run(span: &Range<usize>, first_len: usize) -> (usize, Range<usize>) {
     if span.start == first_len && first_len != 0 {
         (1, 0..span.len())
@@ -61,7 +65,9 @@ fn title_run(span: &Range<usize>, first_len: usize) -> (usize, Range<usize>) {
 }
 
 fn title_run_allowed(line: &str, run: usize, local: &Range<usize>, run_len: usize) -> bool {
-    run != 1 || (line.starts_with(|c: char| c.is_ascii_digit()) && local.end <= run_len)
+    run != 1
+        || ((line.starts_with(|c: char| c.is_ascii_digit()) || LIST_PREFIX.is_match(line))
+            && local.end <= run_len)
 }
 
 fn layout_label_allowed(label: &str) -> bool {
@@ -69,6 +75,27 @@ fn layout_label_allowed(label: &str) -> bool {
         label,
         "title" | "plain text" | "text" | "paragraph_hybrid" | "fallback_line"
     )
+}
+
+// A caption with subscripts or extra style changes can fail the protected
+// title path. Sending its entire text to ordinary reflow would move the page
+// number. Require both a list prefix and a leader ending at a page label.
+fn list_with_anchor(line: &str) -> bool {
+    if !LIST_PREFIX.is_match(line) {
+        return false;
+    }
+    let line = line.trim_end();
+    let body = line.trim_end_matches(|c: char| c.is_ascii_digit());
+    let title = body.trim_end_matches(|c: char| matches!(c, '.' | '·') || c.is_whitespace());
+    page_label(&line[body.len()..]) && body[title.len()..].matches(['.', '·']).count() >= 10
+}
+
+pub fn preserve_list_entry(paragraph: &StylesAndFormulasParagraph) -> bool {
+    matches!(paragraph.origin(), ParagraphOrigin::DocumentText { raw_layout_label, .. }
+        if layout_label_allowed(raw_layout_label))
+        && *paragraph.ocr_state() == ParagraphOcrState::VisibleVector
+        && !*paragraph.vertical()
+        && paragraph.unicode().as_deref().is_some_and(list_with_anchor)
 }
 
 /// Indices refer to source glyphs, not UTF-8 offsets or normalized paragraph text.
@@ -149,6 +176,7 @@ pub fn title(
     // An initial "A" can be an article. Only strip an appendix letter
     // separated by a geometric gap, not a regular word space.
     if span.start > 0
+        && !LIST_PREFIX.is_match(&line)
         && line.starts_with(|c: char| c.is_ascii_uppercase())
         && (span.start < 2 || !value.characters().get(1)?.is_synthetic_space())
     {
@@ -158,8 +186,7 @@ pub fn title(
     let Source::StyledSourceText { value } = paragraph.content().get(run)? else {
         return None;
     };
-    // Reject replay of a non-numeric first run or a title crossing the
-    // numeric-prefix boundary; a title may fill run 1 exactly.
+    // A title may fill run 1 exactly but cannot extend into the next run.
     if !title_run_allowed(&line, run, &local, value.characters().len()) {
         return None;
     }
@@ -374,6 +401,12 @@ mod tests {
     #[test]
     fn protect_title_only() {
         for (line, title) in [
+            ("Figure 12. Port status ........... 37", "Port status"),
+            (
+                "Table 4. Clock configuration ........... 12",
+                "Clock configuration",
+            ),
+            ("Fig. 1: Pins ........... 5", "Pins"),
             ("2.1.3 Orchard . . . . . . . . . . 45", "Orchard"),
             ("A Introduction ············ iv", "Introduction"),
             ("4 标题\u{2009}.................... 8", "标题"),
@@ -385,6 +418,16 @@ mod tests {
             );
         }
         assert!(title_span("Harbors....................", true).is_some());
+    }
+
+    #[test]
+    fn only_preserve_anchored_list_captions() {
+        assert!(list_with_anchor(
+            "Figure 13. Using the PVD to monitor VDD . . . . . . . . . . 18"
+        ));
+        assert!(!list_with_anchor("Figure 13. A normal caption."));
+        assert!(!list_with_anchor("Table 2. A ........... continuation"));
+        assert!(!list_with_anchor("Body ............... 18"));
     }
 
     #[test]

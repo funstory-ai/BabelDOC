@@ -325,6 +325,12 @@ pub(crate) fn build_input(
     deferred_missing_font_style: &mut Option<FontStyleLookupError>,
     ineligible_reason: &mut Option<IneligibleReason>,
 ) -> PyResult<Option<stage::TranslateInput>> {
+    if let Some(reason) =
+        babeldoc_pipeline_stages::translation::paragraph_helpers::toc_preservation_reason(paragraph)
+    {
+        *ineligible_reason = Some(reason);
+        return Ok(None);
+    }
     let content = paragraph.content();
     let composition_len = content.len();
     if composition_len == 0 {
@@ -373,6 +379,10 @@ pub(crate) fn build_input(
             placeholders: vec![],
             original_tokens: originals,
         }));
+    }
+    if babeldoc_pipeline_stages::stages::toc::preserve_list_entry(paragraph) {
+        *ineligible_reason = Some(IneligibleReason::UnresolvedToc);
+        return Ok(None);
     }
     if composition_len == 1 {
         match &content[0] {
