@@ -1,4 +1,5 @@
 //! Serial typesetting over `babeldoc-ir`. Geometry trials use private numeric caches.
+mod toc_layout;
 use crate::shared::layout_helper::decode_status_text;
 use crate::translation::ordinary::{skip_translation_to_add_debug_information, tr_content_to_adi_content};
 use crate::translation::python_semantics::python_strip;
@@ -19,6 +20,7 @@ use log::{error, warn};
 use regex::Regex;
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     sync::Arc,
 };
 
@@ -1005,10 +1007,101 @@ pub struct Typesetting {
 }
 
 struct PreparedParagraphUnits {
+    entry: Option<toc_layout::Entry>,
     units: Vec<TypesettingUnit>,
+    rich_lines: Option<Vec<RichTextLine>>,
     fallback_source_content: Vec<AddDebugInformationParagraphContent>,
     missing_style_skipped: bool,
     is_non_retryable: bool,
+}
+
+#[derive(Clone, Debug)]
+struct RichTextLine {
+    range: Range<usize>,
+    bounding_box: BoundingBox,
+    align_right: bool,
+    preserve_source: bool,
+    left_limit: f64,
+}
+
+fn next_rich_scale(scale: f64) -> Option<f64> {
+    let step = if scale > 0.6 { 0.05 } else { 0.1 };
+    let next = ((scale - step) * 100.).round() / 100.;
+    (next >= 0.1 - 1e-9).then_some(next)
+}
+
+fn find_rich_scale<T>(
+    initial: f64,
+    mut attempt: impl FnMut(f64) -> Result<Option<T>, StageError>,
+) -> Result<Option<(f64, T)>, StageError> {
+    let mut scale = initial;
+    loop {
+        if let Some(value) = attempt(scale)? {
+            return Ok(Some((scale, value)));
+        }
+        let Some(next) = next_rich_scale(scale) else {
+            return Ok(None);
+        };
+        scale = next;
+    }
+}
+
+fn preserved_rich_lines(
+    paragraph: &AddDebugInformationParagraph,
+    part_ranges: &[Range<usize>],
+) -> Option<Vec<RichTextLine>> {
+    if *paragraph.vertical() || part_ranges.len() != 2 {
+        return None;
+    }
+    let [
+        AddDebugInformationParagraphContent::StyledSourceText {
+            value: original_top,
+        },
+        AddDebugInformationParagraphContent::StyledSourceText {
+            value: original_bottom,
+        },
+    ] = paragraph.source_content().as_slice()
+    else {
+        return None;
+    };
+    let [
+        AddDebugInformationParagraphContent::StyledSourceText { .. },
+        AddDebugInformationParagraphContent::TranslatedText { .. },
+    ] = paragraph.content().as_slice()
+    else {
+        return None;
+    };
+    let paragraph_box = (*paragraph.bounding_box())?;
+    let top = *original_top.bounding_box();
+    let bottom = *original_bottom.bounding_box();
+    if top.y < bottom.y2 {
+        return None;
+    }
+    const RIGHT_ALIGN_TOLERANCE: f64 = 1.0;
+    if (paragraph_box.x2 - top.x2).abs() > RIGHT_ALIGN_TOLERANCE
+        || (paragraph_box.x2 - bottom.x2).abs() > RIGHT_ALIGN_TOLERANCE
+    {
+        return None;
+    }
+    if part_ranges.iter().any(|range| range.is_empty()) {
+        return None;
+    }
+    Some(vec![
+        RichTextLine {
+            range: part_ranges[0].clone(),
+            bounding_box: top,
+            align_right: true,
+            preserve_source: true,
+            left_limit: paragraph_box.x,
+        },
+        RichTextLine {
+            range: part_ranges[1].clone(),
+            bounding_box: bottom,
+            align_right: true,
+            preserve_source: false,
+            left_limit: paragraph_box.x,
+        },
+    ])
 }
 
 impl Typesetting {
@@ -1153,8 +1246,10 @@ impl Typesetting {
             ParagraphOrigin::ContentFilterHint { .. } => true,
         };
         let mut out = Vec::new();
+        let mut part_ranges = Vec::new();
         let mut missing_style_skipped = false;
         for comp in p.content() {
+            let start = out.len();
             match comp {
                 AddDebugInformationParagraphContent::StyledSourceText { value } => {
                     for ch in value.characters() {
@@ -1194,13 +1289,17 @@ impl Typesetting {
                     ));
                 }
             }
+            part_ranges.push(start..out.len());
         }
+        let rich_lines = preserved_rich_lines(p, &part_ranges);
         let fallback_source_content = match p.translation_outcome() {
             ParagraphTranslationOutcome::Translated { .. } => p.source_content().clone(),
             ParagraphTranslationOutcome::Passthrough { .. } => Vec::new(),
         };
         Ok(PreparedParagraphUnits {
+            entry: toc_layout::Entry::from_paragraph(p, &out),
             units: out,
+            rich_lines,
             fallback_source_content,
             missing_style_skipped,
             is_non_retryable,
@@ -1342,6 +1441,64 @@ impl Typesetting {
             out.push(relocated);
         }
         Ok((out, fit))
+    }
+
+    fn render_rich_lines(
+        &self,
+        units: &mut [TypesettingUnit],
+        lines: &[RichTextLine],
+        page: &mut TypesettingIrPage,
+        scale: f64,
+    ) -> Result<(f64, Vec<TypesettingCharacter>, bool), StageError> {
+        let mut rendered_all = Vec::new();
+        let mut selected_scale = scale;
+        for line in lines {
+            let line_units = &mut units[line.range.clone()];
+            if line.preserve_source {
+                for unit in line_units {
+                    let (characters, curves, forms) = unit.passthrough();
+                    if !curves.is_empty() || !forms.is_empty() {
+                        return Ok((scale, Vec::new(), false));
+                    }
+                    for character in characters {
+                        rendered_all.push(materialize_local_char(&character, page.styles_mut()));
+                    }
+                }
+                continue;
+            }
+
+            let mut width = 0.;
+            if line.align_right {
+                for unit in line_units.iter_mut() {
+                    width += unit.width()?;
+                }
+            }
+            let Some((chosen, placed)) = find_rich_scale(scale, |candidate| {
+                let mut b = line.bounding_box;
+                if line.align_right {
+                    b.x = b.x2 - width * candidate;
+                    if b.x < line.left_limit - 0.01 {
+                        return Ok(None);
+                    }
+                }
+                b.x2 += 0.05;
+                let (placed, fit) = self.layout(line_units, &b, candidate, 1.3, false, false)?;
+                Ok(fit.then_some(placed))
+            })?
+            else {
+                return Ok((scale, Vec::new(), false));
+            };
+            for mut unit in placed {
+                let (characters, curves, forms) = unit.render(page.styles_mut())?;
+                if !curves.is_empty() || !forms.is_empty() {
+                    return Ok((scale, Vec::new(), false));
+                }
+                rendered_all.extend(characters);
+            }
+            selected_scale = chosen;
+        }
+        let fitted = !rendered_all.is_empty();
+        Ok((selected_scale, rendered_all, fitted))
     }
 
     fn conflict(&self, b: &BoundingBox, page: &TypesettingIrPage, exclude_para_idx: usize, bottom: bool) -> f64 {
@@ -1565,19 +1722,30 @@ impl Typesetting {
 
         let mut expanded_box = false;
         let mut ever_failed_render = false;
-        let (scale, rendered_chars, fitted) = self.optimal_on_box(
-            page,
-            index,
-            initial_box,
-            first_line_indent,
-            prepared.is_non_retryable,
-            &mut prepared.units,
-            initial,
-            true,
-            true,
-            &mut expanded_box,
-            &mut ever_failed_render,
-        )?;
+        let (scale, rendered_chars, fitted) = if let Some(entry) = &prepared.entry {
+            entry.render(&mut prepared.units, page.styles_mut())?
+        } else if let Some(lines) = prepared.rich_lines.clone() {
+            let (scale, rendered, fitted) =
+                self.render_rich_lines(&mut prepared.units, &lines, page, initial)?;
+            if fitted {
+                page.paragraphs_mut()[index].set_optimal_scale(Some(scale));
+            }
+            (scale, rendered, fitted)
+        } else {
+            self.optimal_on_box(
+                page,
+                index,
+                initial_box,
+                first_line_indent,
+                prepared.is_non_retryable,
+                &mut prepared.units,
+                initial,
+                true,
+                true,
+                &mut expanded_box,
+                &mut ever_failed_render,
+            )?
+        };
 
         if fitted {
             let mut comps = rendered_chars
@@ -1695,6 +1863,11 @@ impl Typesetting {
             let fonts = self.font_map(page, font_pool);
             for index in 0..page.paragraphs().len() {
                 let prepared = &mut prepared_pages[page_idx][index];
+                // Fixed-position leaders should not vote on the body font scale.
+                if prepared.entry.is_some() || prepared.rich_lines.is_some() {
+                    page.paragraphs_mut()[index].set_optimal_scale(Some(1.));
+                    continue;
+                }
                 let is_passthrough = matches!(
                     page.paragraphs()[index].translation_outcome(),
                     ParagraphTranslationOutcome::Passthrough { .. }
@@ -1813,6 +1986,13 @@ impl Typesetting {
         }
 
         if !has_weighted_scale {
+            if prepared_pages
+                .iter()
+                .flatten()
+                .any(|p| p.entry.is_some() || p.rich_lines.is_some())
+            {
+                return Ok(font_tables);
+            }
             error!(
                 target: LOG_TARGET,
                 "document_scales is empty, there seems no paragraph in this PDF"
@@ -2274,6 +2454,113 @@ fn record_scale(
 
 fn clamp_scale_to_mode(scale: f64, limit: f64) -> f64 {
     if scale > limit { limit } else { scale }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use babeldoc_ir::{
+        AddDebugInformationStyledSourceText, AddDebugInformationStyledUnicodeText,
+        FormulaReport, ParagraphOcrState, ParagraphOrigin, ParagraphTranslationOutcome,
+        TranslationPath,
+    };
+
+    fn header_paragraph(bottom_y: f64) -> AddDebugInformationParagraph {
+        let top = BoundingBox {
+            x: 508.72458,
+            y: 775.02210,
+            x2: 552.18577,
+            y2: 783.79944,
+        };
+        let bottom = BoundingBox {
+            x: 518.47151,
+            y: bottom_y,
+            x2: 552.37110,
+            y2: bottom_y + 5.92188,
+        };
+        let source = vec![
+            AddDebugInformationParagraphContent::StyledSourceText {
+                value: AddDebugInformationStyledSourceText::new(top, StyleId(2), vec![]),
+            },
+            AddDebugInformationParagraphContent::StyledSourceText {
+                value: AddDebugInformationStyledSourceText::new(bottom, StyleId(6), vec![]),
+            },
+        ];
+        let content = vec![
+            AddDebugInformationParagraphContent::StyledSourceText {
+                value: AddDebugInformationStyledSourceText::new(top, StyleId(2), vec![]),
+            },
+            AddDebugInformationParagraphContent::TranslatedText {
+                value: AddDebugInformationStyledUnicodeText::new(
+                    Some(StyleId(6)),
+                    "目录".to_owned(),
+                ),
+            },
+        ];
+        AddDebugInformationParagraph::new(
+            ParagraphId(1),
+            ParagraphOrigin::ContentFilterHint {
+                source_paragraph_id: ParagraphId(0),
+            },
+            Some(BoundingBox {
+                x: 508.72458,
+                y: bottom_y,
+                x2: 552.37110,
+                y2: 783.79944,
+            }),
+            None,
+            content,
+            source,
+            RenderScope::PageMainStream,
+            Some("<style id='1'>AN4759</style>目录".to_owned()),
+            false,
+            false,
+            None,
+            ParagraphOcrState::VisibleVector,
+            None,
+            ParagraphTranslationOutcome::Translated {
+                path: TranslationPath::LlmOnly,
+                formulas: FormulaReport::empty(),
+            },
+        )
+    }
+
+    #[test]
+    fn preserves_two_right_aligned_source_lines() {
+        let paragraph = header_paragraph(763.82128);
+        let lines = preserved_rich_lines(&paragraph, &[0..6, 6..8]).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].preserve_source);
+        assert!(lines[1].align_right);
+        assert!(!lines[1].preserve_source);
+        assert!((lines[1].bounding_box.x2 - 552.37110).abs() < 1e-6);
+
+        let same_baseline = header_paragraph(775.02210);
+        assert!(preserved_rich_lines(&same_baseline, &[0..6, 6..8]).is_none());
+    }
+
+    #[test]
+    fn rich_line_scaling_retries_down_to_the_fit_floor() {
+        let mut scales = vec![1.];
+        while let Some(next) = next_rich_scale(*scales.last().unwrap()) {
+            scales.push(next);
+        }
+        assert_eq!(scales.len(), 14);
+        assert!(scales.contains(&0.6));
+        assert!((scales.last().copied().unwrap() - 0.1).abs() < 1e-9);
+        assert_eq!(next_rich_scale(0.1), None);
+
+        let mut attempts = Vec::new();
+        let (scale, fitted) = find_rich_scale(1., |candidate| {
+            attempts.push(candidate);
+            Ok((50. * candidate <= 43.4).then_some("fitted"))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(fitted, "fitted");
+        assert!((scale - 0.85).abs() < 1e-9);
+        assert_eq!(attempts, vec![1., 0.95, 0.9, 0.85]);
+    }
 }
 
 fn width_before(units: &mut [TypesettingUnit], scale: f64) -> Result<f64, StageError> {

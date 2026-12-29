@@ -420,7 +420,7 @@ pub fn process(
                 skipped_count += 1;
                 continue;
             };
-            if input.text.chars().count() < min_length {
+            if input.eligibility_chars(&job.text) < min_length {
                 skipped_count += 1;
                 continue;
             }
@@ -781,7 +781,7 @@ pub fn process(
                             progress.report(1, None).map_err(|e| e.into_python())?;
                             continue;
                         };
-                        if input.text.chars().count() < min_length {
+                        if input.eligibility_chars(&job.text) < min_length {
                             let slot = match work.batch.kind {
                                 stage::GroupKind::Page => {
                                     &mut result_tracking.page[id.page].paragraph[id.index]
@@ -895,7 +895,7 @@ pub fn process(
                                 continue;
                             };
                             let text = request.text.clone();
-                            if text.chars().count() < min_length {
+                            if request.input.eligibility_chars(&job.text) < min_length {
                                 progress.report(1, None).map_err(|e| e.into_python())?;
                                 continue;
                             }

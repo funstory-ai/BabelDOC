@@ -1,5 +1,6 @@
 //! Serial paragraph construction over `babeldoc-ir`.
 use super::paragraph_finder_inputs::{DebugIdSource, ParagraphFinderInputs};
+mod recovery;
 use super::tree_metrics::*;
 use crate::shared::layout_helper::{
     self as lh, CharacterLike, HEIGHT_NOT_USFUL_CHAR_IN_CHAR, Layout, LayoutIndex, SPACE_REGEX,
@@ -124,6 +125,216 @@ fn layout_role_from_label(label: &str) -> ParagraphLayoutRole {
     }
 }
 
+fn toc_row_shape(text: &str) -> bool {
+    let trimmed = text.trim_end_matches(python_space);
+    let digit_start = trimmed
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_ascii_digit())
+        .last()
+        .map_or(trimmed.len(), |(start, _)| start);
+    let label = &trimmed[digit_start..];
+    if !(1..=5).contains(&label.len()) {
+        return false;
+    }
+    let body = &trimmed[..digit_start];
+    let prefix = body.trim_end_matches(|c: char| c == '.' || python_space(c));
+    let leader = &body[prefix.len()..];
+    let dots = leader.chars().filter(|c| *c == '.').count();
+    dots >= 10
+        && leader.chars().all(|c| c == '.' || python_space(c))
+        && prefix.chars().any(char::is_alphabetic)
+        && !prefix.contains("...")
+        && !prefix.contains(['=', '[', ']', '\n', '\r'])
+}
+
+fn working_text(paragraph: &WorkingParagraph) -> String {
+    let mut out = String::new();
+    for character in paragraph.all_chars() {
+        if let Some(text) = character.char_unicode_cow() {
+            out.push_str(&text);
+        }
+    }
+    out
+}
+
+fn mergeable_fragment(paragraph: &WorkingParagraph) -> bool {
+    paragraph.lines.len() == 1
+        && paragraph.direct_chars.is_empty()
+        && paragraph.lines[0]
+            .characters()
+            .iter()
+            .all(|character| character.formula_layout_id().is_none())
+}
+
+fn same_text_row(a: &WorkingParagraph, b: &WorkingParagraph) -> bool {
+    if a.scope != b.scope {
+        return false;
+    }
+    let (Some(ab), Some(bb)) = (a.bounding_box, b.bounding_box) else {
+        return false;
+    };
+    let overlap = ab.y2.min(bb.y2) - ab.y.max(bb.y);
+    let shorter = (ab.y2 - ab.y).min(bb.y2 - bb.y);
+    overlap > shorter * 0.7
+}
+
+fn merge_toc_fragments(paras: &mut Vec<WorkingParagraph>) -> Result<(), StageError> {
+    let n = paras.len();
+    if n < 2 {
+        return Ok(());
+    }
+    let texts = paras
+        .iter()
+        .map(|paragraph| mergeable_fragment(paragraph).then(|| working_text(paragraph)))
+        .collect::<Vec<_>>();
+    let mut left: Vec<Option<usize>> = vec![None; n];
+    let mut right: Vec<Option<usize>> = vec![None; n];
+    for i in 0..n {
+        if texts[i].is_none() {
+            continue;
+        }
+        let Some(a) = paras[i].bounding_box else {
+            continue;
+        };
+        for j in 0..n {
+            if i == j || texts[j].is_none() || !same_text_row(&paras[i], &paras[j]) {
+                continue;
+            }
+            let b = paras[j].bounding_box.unwrap();
+            let right_gap = b.x - a.x2;
+            if (-1.0..=3.0).contains(&right_gap)
+                && b.x > a.x
+                && right[i].is_none_or(|old| b.x < paras[old].bounding_box.unwrap().x)
+            {
+                right[i] = Some(j);
+            }
+            let left_gap = a.x - b.x2;
+            if (-1.0..=3.0).contains(&left_gap)
+                && b.x2 < a.x2
+                && left[i].is_none_or(|old| b.x2 > paras[old].bounding_box.unwrap().x2)
+            {
+                left[i] = Some(j);
+            }
+        }
+    }
+    let mut chains = Vec::new();
+    for start in 0..n {
+        if left[start].is_some() {
+            continue;
+        }
+        let mut chain = vec![start];
+        let mut current = start;
+        while let Some(next) = right[current] {
+            if left[next] != Some(current) || chain.contains(&next) {
+                break;
+            }
+            chain.push(next);
+            current = next;
+        }
+        if chain.len() > 1
+            && chain
+                .windows(2)
+                .all(|pair| pair[1] == pair[0] + 1)
+        {
+            let text = chain
+                .iter()
+                .filter_map(|&index| texts[index].as_deref())
+                .collect::<String>();
+            if toc_row_shape(&text) {
+                chains.push(chain);
+            }
+        }
+    }
+    let member = chains
+        .iter()
+        .flat_map(|chain| chain.iter().copied())
+        .collect::<HashSet<_>>();
+    let mut rows = chains
+        .iter()
+        .map(|chain| *chain.last().unwrap())
+        .chain((0..n).filter(|index| {
+            !member.contains(index) && texts[*index].as_deref().is_some_and(toc_row_shape)
+        }))
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    rows.dedup();
+    let valid = chains
+        .iter()
+        .map(|chain| {
+            let rightmost = *chain.last().unwrap();
+            let a = paras[rightmost].bounding_box.unwrap();
+            let ay = (a.y + a.y2) / 2.;
+            rows.iter().any(|&candidate| {
+                if candidate == rightmost
+                    || paras[candidate].scope != paras[rightmost].scope
+                {
+                    return false;
+                }
+                let b = paras[candidate].bounding_box.unwrap();
+                (b.x2 - a.x2).abs() < 3. && ((b.y + b.y2) / 2. - ay).abs() > 5.
+            })
+        })
+        .collect::<Vec<_>>();
+    if !valid.iter().any(|value| *value) {
+        return Ok(());
+    }
+    let plans = chains
+        .into_iter()
+        .zip(valid)
+        .filter(|(_, valid)| *valid)
+        .map(|(chain, _)| {
+            let anchor = *chain.iter().min().unwrap();
+            let representative = *chain
+                .iter()
+                .max_by_key(|&&index| {
+                    texts[index]
+                        .as_deref()
+                        .unwrap_or_default()
+                        .chars()
+                        .filter(|c| *c == '.')
+                        .count()
+                })
+                .unwrap();
+            let source = &paras[representative];
+            (
+                anchor,
+                chain,
+                source.debug_id.clone(),
+                source.layout_id,
+                source.raw_layout_label.clone(),
+                source.scope.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut slots = paras.drain(..).map(Some).collect::<Vec<_>>();
+    for (anchor, chain, debug_id, layout_id, raw_layout_label, scope) in plans {
+        let mut lines = Vec::new();
+        for index in chain {
+            let paragraph = slots[index].take().unwrap();
+            lines.extend(paragraph.lines);
+        }
+        add_spaces_between_lines(&mut lines);
+        let mut merged = WorkingParagraph {
+            debug_id,
+            layout_id,
+            raw_layout_label,
+            direct_chars: Vec::new(),
+            lines,
+            bounding_box: None,
+            scope,
+            unicode: Some(String::new()),
+            vertical: false,
+            first_line_indent: false,
+            render_order: None,
+        };
+        merged.update(false)?;
+        slots[anchor] = Some(merged);
+    }
+    *paras = slots.into_iter().flatten().collect();
+    Ok(())
+}
+
 /// Stage-local working paragraph before freezing into `ParagraphFinderParagraph`.
 #[derive(Clone)]
 struct WorkingParagraph {
@@ -207,7 +418,7 @@ impl WorkingParagraph {
             return Ok(());
         }
         let cs = std::mem::take(&mut self.direct_chars);
-        let bounds = cs
+        let mut bounds = cs
             .iter()
             .map(|c| {
                 let b = char_visual(c)?;
@@ -248,6 +459,9 @@ impl WorkingParagraph {
                 separators.push(max - start as f64 * step);
             }
             separators.sort_by(|a, b| b.total_cmp(a));
+        }
+        if !self.vertical && self.bounding_box.is_some() {
+            recovery::adjust(&cs, &mut bounds, &mut separators);
         }
         let mut lists = vec![vec![]; separators.len() + 1];
         for (ch, b) in cs.into_iter().zip(bounds) {
@@ -319,6 +533,35 @@ fn dummy(source: &ParagraphFinderCharacter, b: BoundingBox) -> ParagraphFinderCh
     )
 }
 
+fn add_spaces_between_lines(lines: &mut [ParagraphFinderLine]) {
+    for idx in 0..lines.len().saturating_sub(1) {
+        let last = lines[idx].characters().last().cloned();
+        let next = lines[idx + 1].characters().first().cloned();
+        let (Some(last), Some(next)) = (last, next) else {
+            continue;
+        };
+        let a = *last.bounding_box();
+        let b = *next.bounding_box();
+        let d = b.x - a.x2;
+        if d > 1. {
+            let x = a.x2;
+            let x2 = x + d;
+            let line = &mut lines[idx];
+            line.characters_mut().push(dummy(
+                &last,
+                BoundingBox {
+                    x,
+                    y: a.y,
+                    x2,
+                    y2: a.y2,
+                },
+            ));
+            let line_box = line.bounding_box_mut();
+            line_box.x2 = line_box.x2.max(x2);
+        }
+    }
+}
+
 /// Inserts synthetic whitespace characters inside and across lines.
 pub fn add_spaces_to_lines(lines: &mut [ParagraphFinderLine]) -> Result<(), StageError> {
     for line in lines.iter_mut() {
@@ -359,28 +602,7 @@ pub fn add_spaces_to_lines(lines: &mut [ParagraphFinderLine]) -> Result<(), Stag
         }
         line.set_characters(out);
     }
-    for idx in 0..lines.len().saturating_sub(1) {
-        let last = lines[idx].characters().last().cloned();
-        let next = lines[idx + 1].characters().first().cloned();
-        let (Some(last), Some(next)) = (last, next) else {
-            continue;
-        };
-        let a = *last.bounding_box();
-        let b = *next.bounding_box();
-        let d = b.x - a.x2;
-        if d > 1. {
-            let x = a.x2;
-            lines[idx].characters_mut().push(dummy(
-                &last,
-                BoundingBox {
-                    x,
-                    y: a.y,
-                    x2: x + d,
-                    y2: a.y2,
-                },
-            ));
-        }
-    }
+    add_spaces_between_lines(lines);
     Ok(())
 }
 
@@ -678,6 +900,7 @@ fn process_page(
                 .first()
                 .is_some_and(lh::is_bullet_point);
             if DOTS_PATTERN.is_match(&text)
+                || recovery::entry(&text)
                 || (inputs.config.split_short_lines
                     && b.x2 - b.x < width * inputs.config.short_line_split_factor)
                 || bullet
@@ -740,6 +963,8 @@ fn process_page(
                 && j < paras.len()
                 && paras[i].layout_id == paras[j].layout_id
                 && paras[i].scope == paras[j].scope
+                && !recovery::has_leader(&working_text(&paras[i]))
+                && !recovery::has_leader(&working_text(&paras[j]))
             {
                 let mut tail = paras.remove(j);
                 paras[i].lines.append(&mut tail.lines);
@@ -749,6 +974,9 @@ fn process_page(
             }
         }
     }
+
+    merge_toc_fragments(&mut paras)?;
+    recovery::protect_ambiguous(&mut paras);
 
     for p in &mut paras {
         p.update(true)?;
@@ -934,3 +1162,222 @@ fn fix_overlap(
     Ok(())
 }
 
+#[cfg(test)]
+mod toc_fragment_tests {
+    use super::{WorkingParagraph, merge_toc_fragments, toc_row_shape};
+    use babeldoc_ir::{
+        BoundingBox, LayoutId, ParagraphFinderCharacter, ParagraphFinderCharacterPayload,
+        ParagraphFinderLine, RenderOrder, RenderScope, SourceRenderMode, SourceVisibilitySignals,
+        StyleId, UnicodeDecodeStatus,
+    };
+
+    fn fragment(id: &str, text: &str, bounding_box: BoundingBox) -> WorkingParagraph {
+        let character = ParagraphFinderCharacter::new(
+            StyleId(0),
+            bounding_box,
+            RenderOrder::Original { order: 0, sub: 0 },
+            bounding_box.x2 - bounding_box.x,
+            false,
+            Some(1.),
+            false,
+            None,
+            ParagraphFinderCharacterPayload::SourceGlyph {
+                cid: 0,
+                decode: UnicodeDecodeStatus::Decoded {
+                    text: text.to_owned(),
+                },
+                visual_bbox: bounding_box,
+                scope: RenderScope::PageMainStream,
+                render_mode: SourceRenderMode::Fill,
+                visibility: SourceVisibilitySignals::default(),
+            },
+        );
+        let mut paragraph = WorkingParagraph {
+            debug_id: id.to_owned(),
+            layout_id: LayoutId(1),
+            raw_layout_label: "plain text".to_owned(),
+            direct_chars: Vec::new(),
+            lines: vec![ParagraphFinderLine::new(bounding_box, vec![character])],
+            bounding_box: None,
+            scope: RenderScope::PageMainStream,
+            unicode: None,
+            vertical: false,
+            first_line_indent: false,
+            render_order: None,
+        };
+        paragraph.update(false).unwrap();
+        paragraph
+    }
+
+    #[test]
+    fn dense_rows_keep_every_glyph_at_native_threshold() {
+        use super::recovery;
+        let area = BoundingBox {
+            x: 0.,
+            y: 0.,
+            x2: 110.,
+            y2: 50.,
+        };
+        let mut cs = Vec::new();
+        for y in [32., 20., 8.] {
+            for (i, ch) in "Figure 1. Caption ............ 6".chars().enumerate() {
+                let x = i as f64 * 3.;
+                let b = BoundingBox {
+                    x,
+                    y,
+                    x2: x + 3.,
+                    y2: y + 10.,
+                };
+                cs.push(fragment("row", &ch.to_string(), b).lines[0].characters()[0].clone());
+            }
+        }
+        let mut bounds: Vec<_> = cs
+            .iter()
+            .map(|ch| {
+                let b = ch.bounding_box();
+                (b.y, b.y + 12.05)
+            })
+            .collect();
+        let mut splits = vec![];
+        recovery::adjust(&cs, &mut bounds, &mut splits);
+        assert_eq!(splits, [26., 14.]);
+        let n = cs.len() * 2 / 3;
+        let mut splits = vec![];
+        recovery::adjust(&cs[..n], &mut bounds[..n], &mut splits);
+        assert!(splits.is_empty());
+        let mut para = fragment("p", "", area);
+        para.lines.clear();
+        para.direct_chars = cs;
+        let before = super::working_text(&para);
+        para.split_lines().unwrap();
+        assert_eq!(para.lines.len(), 3);
+        assert_eq!(super::working_text(&para), before);
+    }
+
+    #[test]
+    fn roman_page_labels_recover_dense_rows() {
+        use super::recovery;
+        let mut cs = Vec::new();
+        for y in [32., 20., 8.] {
+            for (i, ch) in "Preface ............ iii".chars().enumerate() {
+                let x = i as f64 * 3.;
+                let b = BoundingBox {
+                    x,
+                    y,
+                    x2: x + 3.,
+                    y2: y + 10.,
+                };
+                cs.push(fragment("row", &ch.to_string(), b).lines[0].characters()[0].clone());
+            }
+        }
+        let mut bounds: Vec<_> = cs
+            .iter()
+            .map(|ch| {
+                let b = ch.bounding_box();
+                (b.y, b.y + 12.05)
+            })
+            .collect();
+        let mut splits = vec![];
+        recovery::adjust(&cs, &mut bounds, &mut splits);
+        assert_eq!(splits, [26., 14.]);
+    }
+
+    #[test]
+    fn only_the_ambiguous_group_is_marked_for_passthrough() {
+        let b = BoundingBox {
+            x: 0.,
+            y: 0.,
+            x2: 100.,
+            y2: 11.,
+        };
+        let mut paras = [
+            fragment("i", "Figure 1. A ............ 33", b),
+            fragment(
+                "j",
+                "Figure 2. B ............ 34 Figure 3. C ............ 35",
+                b,
+            ),
+            fragment("k", "Figure 4. D ............ 36", b),
+            fragment(
+                "r",
+                "Preface ............ iii Contents ............ iv",
+                b,
+            ),
+        ];
+        super::recovery::protect_ambiguous(&mut paras);
+        assert_eq!(
+            paras.map(|p| p.raw_layout_label),
+            [
+                "plain text",
+                "toc_unresolved",
+                "plain text",
+                "toc_unresolved"
+            ]
+        );
+    }
+
+    #[test]
+    fn fragmented_rows_need_a_complete_leader_and_page_label() {
+        for text in [
+            "2.1 Orchard . . . . . . . . . . 201",
+            "Harbors..........................23",
+        ] {
+            assert!(toc_row_shape(text), "{text}");
+        }
+        for text in [
+            "Orchard . . . . . . . . . 11",
+            "Orchard . · . · . · . · . · 11",
+            "Status = ready ................ 12",
+            "Ellipsis ... continues ........ 12",
+            "Total ........................ 123456",
+        ] {
+            assert!(!toc_row_shape(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn merged_fragments_keep_a_space_at_the_join() {
+        let mut paragraphs = vec![
+            fragment(
+                "row-a",
+                "Orchard",
+                BoundingBox {
+                    x: 0.,
+                    y: 700.,
+                    x2: 30.,
+                    y2: 712.,
+                },
+            ),
+            fragment(
+                "row-b",
+                ".......... 12",
+                BoundingBox {
+                    x: 32.,
+                    y: 700.,
+                    x2: 100.,
+                    y2: 712.,
+                },
+            ),
+            fragment(
+                "row-c",
+                "Other.......... 34",
+                BoundingBox {
+                    x: 0.,
+                    y: 100.,
+                    x2: 100.,
+                    y2: 112.,
+                },
+            ),
+        ];
+        merge_toc_fragments(&mut paragraphs).unwrap();
+        for paragraph in &mut paragraphs {
+            paragraph.update(true).unwrap();
+        }
+        assert_eq!(paragraphs.len(), 2);
+        assert_eq!(
+            paragraphs[0].unicode.as_deref(),
+            Some("Orchard .......... 12")
+        );
+        assert_eq!(paragraphs[0].lines[0].bounding_box().x2, 32.);
+    }
+}

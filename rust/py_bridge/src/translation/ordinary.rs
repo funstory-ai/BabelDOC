@@ -285,6 +285,22 @@ fn require_font_style(
         .ok_or_else(|| FontStyleLookupError::MissingKey(font_id.to_owned()))
 }
 
+fn require_rich_font_styles(
+    page: &StylesAndFormulasIrPage,
+    font_styles: &HashMap<String, SourceFontStyle>,
+    composition_style: StyleId,
+    paragraph_style: Option<StyleId>,
+) -> Result<(), FontStyleLookupError> {
+    for style_id in [Some(composition_style), paragraph_style]
+        .into_iter()
+        .flatten()
+    {
+        let font_key = page.styles().get(style_id).font_key.as_deref();
+        require_font_style(font_styles, font_key)?;
+    }
+    Ok(())
+}
+
 impl FontStyleLookupError {
     pub(crate) fn key_error_message(&self) -> String {
         match self {
@@ -309,6 +325,12 @@ pub(crate) fn build_input(
     deferred_missing_font_style: &mut Option<FontStyleLookupError>,
     ineligible_reason: &mut Option<IneligibleReason>,
 ) -> PyResult<Option<stage::TranslateInput>> {
+    if let Some(reason) =
+        babeldoc_pipeline_stages::translation::paragraph_helpers::toc_preservation_reason(paragraph)
+    {
+        *ineligible_reason = Some(reason);
+        return Ok(None);
+    }
     let content = paragraph.content();
     let composition_len = content.len();
     if composition_len == 0 {
@@ -336,10 +358,37 @@ pub(crate) fn build_input(
     }
     let originals =
         stage::original_placeholder_tokens(regex, patterns, &unicode).map_err(access)?;
+    if originals.is_empty()
+        && let Some((span, text)) = babeldoc_pipeline_stages::stages::toc::title(paragraph, page)
+    {
+        if allow_rich {
+            let paragraph_style = *paragraph.style();
+            for composition in content {
+                if let StylesAndFormulasParagraphContent::StyledSourceText { value } = composition
+                    && let Err(error) =
+                        require_rich_font_styles(page, font_styles, *value.style(), paragraph_style)
+                {
+                    deferred_missing_font_style.get_or_insert(error);
+                    return Ok(None);
+                }
+            }
+        }
+        return Ok(Some(stage::TranslateInput {
+            toc_title: Some(span),
+            text,
+            placeholders: vec![],
+            original_tokens: originals,
+        }));
+    }
+    if babeldoc_pipeline_stages::stages::toc::preserve_list_entry(paragraph) {
+        *ineligible_reason = Some(IneligibleReason::UnresolvedToc);
+        return Ok(None);
+    }
     if composition_len == 1 {
         match &content[0] {
             StylesAndFormulasParagraphContent::StyledSourceText { .. } => {
                 return Ok(Some(stage::TranslateInput {
+                    toc_title: None,
                     text: unicode,
                     placeholders: vec![],
                     original_tokens: originals,
@@ -384,17 +433,16 @@ pub(crate) fn build_input(
                 let source_text = raw_character_text(value.characters());
                 let composition_style = *value.style();
                 let paragraph_style = *paragraph.style();
-                if allow_rich {
-                    for style_id in [Some(composition_style), paragraph_style]
-                        .into_iter()
-                        .flatten()
-                    {
-                        let font_key = page.styles().get(style_id).font_key.as_deref();
-                        if let Err(error) = require_font_style(font_styles, font_key) {
-                            deferred_missing_font_style.get_or_insert(error);
-                            return Ok(None);
-                        }
-                    }
+                if allow_rich
+                    && let Err(error) = require_rich_font_styles(
+                        page,
+                        font_styles,
+                        composition_style,
+                        paragraph_style,
+                    )
+                {
+                    deferred_missing_font_style.get_or_insert(error);
+                    return Ok(None);
                 }
                 let equivalent = style_matches(
                     Some(composition_style),
@@ -678,6 +726,12 @@ pub(crate) fn parse_and_build_llm_output(
     let (parsed, full_match) =
         stage::parse_output(&mut regex, input, &text, hallucination_ids, &mut removed)?;
     let content = build_translated_paragraph_content(source_content, paragraph_style, parsed)?;
+    let content = if let Some(span) = &input.toc_title {
+        babeldoc_pipeline_stages::stages::toc::restore(source_content, span, content)
+            .map_err(access)?
+    } else {
+        content
+    };
     Ok(BuiltParagraphOutput {
         content,
         normalized_text: text,
@@ -1472,7 +1526,7 @@ pub fn process(
                     .input
                     .as_ref()
                     .expect("eligible job has a translate input");
-                if input.text.chars().count() < min_length {
+                if input.eligibility_chars(&job.text) < min_length {
                     slot.pdf_unicode = Some(job.text.clone());
                     slot.input = Some(input.text.clone());
                     slot.original_placeholders = input.original_tokens.clone();
@@ -1771,7 +1825,7 @@ pub fn process(
                     } else if let Some(input) = job.and_then(|j| j.input.as_ref()) {
                         SkipTranslationReason::NotEligible {
                             reason: IneligibleReason::BelowMinLength {
-                                chars: input.text.chars().count(),
+                                chars: input.eligibility_chars(src_para.unicode().as_deref().unwrap_or_default()),
                                 min_length,
                             },
                         }

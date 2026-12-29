@@ -180,12 +180,23 @@ pub fn is_placeholder_only_translation_paragraph(paragraph: &TranslationParagrap
         })
 }
 
-/// Classifies the 8 explicit translation ineligibility reasons.
+/// ParagraphFinder has identified the block as a TOC but cannot assign all
+/// glyphs safely. Keep the original runs out of both translation paths.
+pub fn toc_preservation_reason(paragraph: &StylesAndFormulasParagraph) -> Option<IneligibleReason> {
+    matches!(paragraph.origin(), ParagraphOrigin::DocumentText { raw_layout_label, .. }
+        if raw_layout_label == "toc_unresolved")
+    .then_some(IneligibleReason::UnresolvedToc)
+}
+
+/// Classifies explicit translation ineligibility reasons.
 pub fn classify_ineligible_reason(
     paragraph: &StylesAndFormulasParagraph,
     formulas: &FormulaPool,
     min_text_length: usize,
 ) -> Option<IneligibleReason> {
+    if let Some(reason) = toc_preservation_reason(paragraph) {
+        return Some(reason);
+    }
     if !matches!(paragraph.origin(), ParagraphOrigin::DocumentText { .. }) {
         return Some(IneligibleReason::NoDocumentOrigin);
     }
@@ -315,4 +326,3 @@ fn is_decimal_digit(ch: char) -> bool {
         .iter()
         .any(|(start, end)| (*start..=*end).contains(&code))
 }
-
