@@ -72,8 +72,66 @@ fn classify_characters_in_composition(
     let mut is_formula_tags = Vec::with_capacity(characters.len());
     let mut corner_mark_flags = Vec::with_capacity(characters.len());
     let mut char_reasons = Vec::with_capacity(characters.len());
+    let mut brace_placeholder = vec![false; characters.len()];
+    let mut placeholder_formula_active = false;
+    let mut brace_index = 0usize;
+    while brace_index < characters.len() {
+        if characters[brace_index]
+            .char_unicode_cow()
+            .as_deref()
+            == Some("{")
+        {
+            let mut end = brace_index + 1;
+            let first = characters
+                .get(end)
+                .and_then(|c| c.char_unicode_cow())
+                .and_then(|s| {
+                    let mut chars = s.chars();
+                    let first = chars.next()?;
+                    chars.next().is_none().then_some(first)
+                });
+            if first.is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_') {
+                end += 1;
+                while end < characters.len() {
+                    let next = characters
+                        .get(end)
+                        .and_then(|c| c.char_unicode_cow())
+                        .and_then(|s| {
+                            let mut chars = s.chars();
+                            let first = chars.next()?;
+                            chars.next().is_none().then_some(first)
+                        });
+                    if next.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if end < characters.len()
+                    && characters[end].char_unicode_cow().as_deref() == Some("}")
+                {
+                    for slot in &mut brace_placeholder[brace_index..=end] {
+                        *slot = true;
+                    }
+                    brace_index = end + 1;
+                    continue;
+                }
+            }
+        }
+        brace_index += 1;
+    }
 
     for (index, character) in characters.iter().enumerate() {
+        let previous_is_placeholder = index > 0 && brace_placeholder[index - 1];
+        if previous_is_placeholder && !brace_placeholder[index] && placeholder_formula_active {
+            placeholder_formula_active = false;
+            in_formula_state = false;
+        }
+        let starts_placeholder = brace_placeholder[index]
+            && (index == 0 || !brace_placeholder[index - 1]);
+        if starts_placeholder && !in_formula_state {
+            placeholder_formula_active = true;
+        }
         let is_start_of_segment = index == 0
             || is_formula_tags
                 .last()
@@ -164,6 +222,11 @@ fn classify_characters_in_composition(
         is_formula |= is_corner_mark;
         if character.char_unicode_cow().as_deref() == Some(" ") {
             is_formula = in_formula_state;
+        }
+        if placeholder_formula_active && brace_placeholder[index] {
+            // Template placeholder such as {subject}: keep the whole token as
+            // one formula slot instead of splitting braces from its identifier.
+            is_formula = true;
         }
         if is_formula != in_formula_state {
             in_formula_state = is_formula;
@@ -591,6 +654,28 @@ fn layout_ids(cs: &[ParagraphFinderCharacter]) -> BTreeSet<u32> {
     out
 }
 
+fn strict_iou(a: &BoundingBox, b: &BoundingBox) -> f64 {
+    let left = a.x.max(b.x);
+    let right = a.x2.min(b.x2);
+    let bottom = a.y.max(b.y);
+    let top = a.y2.min(b.y2);
+    if right <= left || top <= bottom {
+        return 0.0;
+    }
+    let intersection = (right - left) * (top - bottom);
+    let area_a = (a.x2 - a.x) * (a.y2 - a.y);
+    let area_b = (b.x2 - b.x) * (b.y2 - b.y);
+    if area_a <= 0.0 || area_b <= 0.0 {
+        return 0.0;
+    }
+    let union = area_a + area_b - intersection;
+    if union <= 0.0 {
+        0.0
+    } else {
+        intersection / union
+    }
+}
+
 fn merge_formulas(paragraphs: &mut [LocalParagraph]) -> Result<(), StageError> {
     for p in paragraphs {
         if *p.source.ocr_state() == babeldoc_ir::ParagraphOcrState::InvisibleMetadataSkip {
@@ -624,8 +709,7 @@ fn merge_formulas(paragraphs: &mut [LocalParagraph]) -> Result<(), StageError> {
                                 || (is_x_axis_adjacent(aa, bb, 2.)
                                     && calculate_y_iou(aa, bb) > 0.5)))
                             || (ai.len() == 1 && bi.len() == 1 && ai == bi)
-                            || lh::calculate_iou_for_boxes(aa, bb)? > 0.8
-                            || lh::calculate_iou_for_boxes(bb, aa)? > 0.8)
+                            || strict_iou(aa, bb) > 0.8)
                     {
                         merged = Some((i, j));
                         break 'outer;
