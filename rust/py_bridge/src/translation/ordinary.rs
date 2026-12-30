@@ -377,7 +377,11 @@ pub(crate) fn build_input(
                 )
                 .map_err(access)?;
                 next_id = placeholder.id + 1;
-                parts.push(InputTextPart::Text(placeholder.token.clone()));
+                let fb = formula.bounding_box;
+                parts.push(InputTextPart::Text {
+                    text: placeholder.token.clone(),
+                    coords: Some((fb.x, fb.y, fb.x2, fb.y2)),
+                });
                 placeholders.push(stage::InputPlaceholder::Formula(placeholder));
             }
             StylesAndFormulasParagraphContent::StyledSourceText { value } => {
@@ -460,9 +464,15 @@ pub(crate) fn build_input(
                     )
                     .map_err(access)?;
                     next_id = placeholder.id + 2;
-                    parts.push(InputTextPart::Text(placeholder.left.clone()));
+                    parts.push(InputTextPart::Text {
+                        text: placeholder.left.clone(),
+                        coords: None,
+                    });
                     parts.extend(character_fragments(value.characters()));
-                    parts.push(InputTextPart::Text(placeholder.right.clone()));
+                    parts.push(InputTextPart::Text {
+                        text: placeholder.right.clone(),
+                        coords: None,
+                    });
                     placeholders.push(stage::InputPlaceholder::Rich(placeholder));
                 } else {
                     parts.extend(character_fragments(value.characters()));
@@ -921,7 +931,17 @@ enum InputTextPart {
         text: String,
         coords: Option<(f64, f64, f64, f64)>,
     },
-    Text(String),
+    Text {
+        text: String,
+        coords: Option<(f64, f64, f64, f64)>,
+    },
+}
+
+fn input_part_coords(part: &InputTextPart) -> Option<(f64, f64, f64, f64)> {
+    match part {
+        InputTextPart::Character { coords, .. } => *coords,
+        InputTextPart::Text { coords, .. } => *coords,
+    }
 }
 
 fn character_fragments(characters: &[StylesAndFormulasCharacter]) -> Vec<InputTextPart> {
@@ -962,21 +982,11 @@ fn normalize_character_text(text: &str) -> String {
 fn compose_input_text(parts: &[InputTextPart]) -> String {
     let mut distances = parts
         .windows(2)
-        .filter_map(|pair| match (&pair[0], &pair[1]) {
-            (
-                InputTextPart::Character {
-                    coords: Some((_, _, first_x2, _)),
-                    ..
-                },
-                InputTextPart::Character {
-                    coords: Some((second_x, _, _, _)),
-                    ..
-                },
-            ) => {
-                let distance = second_x - first_x2;
-                (distance > 1.0).then_some(distance)
-            }
-            _ => None,
+        .filter_map(|pair| {
+            let (_, _, first_x2, _) = input_part_coords(&pair[0])?;
+            let (second_x, _, _, _) = input_part_coords(&pair[1])?;
+            let distance = second_x - first_x2;
+            (distance > 1.0).then_some(distance)
         })
         .collect::<Vec<_>>();
     distances.sort_by(f64::total_cmp);
@@ -988,30 +998,29 @@ fn compose_input_text(parts: &[InputTextPart]) -> String {
     };
     let mut output = String::new();
     for (index, part) in parts.iter().enumerate() {
-        match part {
-            InputTextPart::Text(text) => output.push_str(text),
-            InputTextPart::Character { text, coords } => {
-                output.push_str(&normalize_character_text(text));
-                if text == " " {
-                    continue;
-                }
-                if let (
-                    Some((x, y, x2, y2)),
-                    Some(InputTextPart::Character {
-                        coords: Some((next_x, next_y, next_x2, next_y2)),
-                        ..
-                    }),
-                ) = (coords, parts.get(index + 1))
-                {
-                    let distance = next_x - x2;
-                    let char_height = (y2 - y).max(next_y2 - next_y);
-                    let char_width = (x2 - x).max(next_x2 - next_x);
-                    let newline = *next_y2 < *y || *next_x2 < *x - char_width * 10.0;
-                    let _ = char_height;
-                    if distance >= median || newline {
-                        output.push(' ');
-                    }
-                }
+        let (text, coords, is_character) = match part {
+            InputTextPart::Text { text, coords } => (text.as_str(), *coords, false),
+            InputTextPart::Character { text, coords } => (text.as_str(), *coords, true),
+        };
+        if is_character {
+            output.push_str(&normalize_character_text(text));
+            if text == " " {
+                continue;
+            }
+        } else {
+            output.push_str(text);
+        }
+        if let (Some((x, y, x2, y2)), Some((next_x, next_y, next_x2, next_y2))) = (
+            coords,
+            parts.get(index + 1).and_then(input_part_coords),
+        ) {
+            let distance = next_x - x2;
+            let char_height = (y2 - y).max(next_y2 - next_y);
+            let char_width = (x2 - x).max(next_x2 - next_x);
+            let newline = next_y2 < y || next_x2 < x - char_width * 10.0;
+            let _ = char_height;
+            if distance >= median || newline {
+                output.push(' ');
             }
         }
     }

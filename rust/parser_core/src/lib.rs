@@ -1596,7 +1596,13 @@ impl Parser {
                 }
                 "h" => {
                     primitive = None;
-                    path.push(ir::PathOp::ClosePath);
+                    // PDF spec: closepath with no current point has no effect.  Some
+                    // PGF/TikZ figure streams emit a leading `h` before the first
+                    // moveto; keeping it made path[0] a ClosePath and caused the
+                    // whole curve to be dropped by the MoveTo guard below.
+                    if !path.is_empty() {
+                        path.push(ir::PathOp::ClosePath);
+                    }
                 }
                 "W" | "W*" => pending = Some(op == "W*"),
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" => {
